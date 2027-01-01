@@ -1,0 +1,227 @@
+[35] tool exec call: await eval(load('p6'))(`*** Update File: web/app.js
+@@
+-let pendingSend = null,
++const pendingSends = new Map();
++let failedRoute = null,
++  readFailure = "",
+@@
+-    const e = new Error(data.error || "The request failed.");
++    const e = new Error(r.status === 401 && op !== "join" ? "Sign in again." : data.error || "The request failed.");
+@@
+-    pendingSend
++    pendingSends.size
+@@
+-  pendingSend = null;
++  pendingSends.clear();
++  failedRoute = null;
++  readFailure = "";
+@@
+-  if (
+-    pendingSend &&
+-    (lost(pendingSend.body.id) ||
+-      (machine && !["message", "request"].includes(pendingSend.body.op)) ||
+-      pendingSend.body.files?.some(inaccessible))
+-  )
+-    pendingSend = null;
++  for (const [id, { body }] of pendingSends) {
++    if (lost(id) || lost(body.id) ||
++      (machine && !["message", "request"].includes(body.op)) ||
++      body.files?.some(inaccessible)) pendingSends.delete(id);
++  }
++  if (failedRoute && !roles.has(failedRoute.id)) failedRoute = null;
+@@
+-function renderWarning() {
++// Display only locally recognised categories. A proxy can return arbitrary
++// text, including credentials, even when the normal service scrubs errors.
++function diagnostic(error) {
++  return Number.isInteger(error.status) && error.status >= 400 && error.status <= 599
++    ? "HTTP " + error.status
++    : "No usable response from the workspace.";
++}
++function details(text) {
++  return "<details><summary>Technical details</summary>" + esc(text) + "</details>";
++}
++function renderWarning() {
+@@
+-  if (!connected) messages.push("Connection interrupted. Retrying…");
++  if (failedRoute) {
++    messages.push("Couldn’t open " + esc(row(failedRoute.id)?.name || "that item") +
++      ". Still viewing " + esc(item()?.name || "the workspace") + ". " +
++      button("retry-read","R<truncated omitted_approx_tokens="542" />Timeout(() => {
++      opening.textContent = "Still waiting for " + (row(route.id)?.name || "the workspace") + " to load…";
++    }, 3000);
++  }
+@@
+-    if (navigation !== route || !auth || !app.hidden) throw error;
+-    retryStartup(route, error);
++    if (navigation !== route || !auth) return;
++    if (app.hidden) retryStartup(route, error);
++    else document.title = (item() ? item().name + " · " : "") + "Bloodwaffle";
+@@
+-      busy || blockedQueue(p) || mode === "choose" || problem || loading,
++      !connected || busy || blockedQueue(p) || mode === "choose" || problem || loading,
+@@
+-        !pendingSend &&
++        !pendingSends.has(selected) &&
+@@
+   switch (key) {
++    case "retry-read":
++      if (failedRoute) await navigate(failedRoute.id);
++      else await poll(true);
++      break;
++    case "stay-here":
++      failedRoute = null;
++      renderWarning();
++      if (!connected) await poll(true);
++      break;
++    case "review-send":
++      reviewSend();
++      break;
+     case "retry-route":
+*** Update File: web/index.html
+@@
+-    <div id="app" hidden>
++    <div id="opening" role="status" hidden></div>
++    <div id="app" hidden>
+@@
+-        <div id="warning" role="alert" hidden></div>
++        <div id="warning" role="alert" aria-label="Workspace notices" hidden></div>
+*** Update File: web/style.css
+@@
+-#warning,
++#app[aria-busy="true"] #work {
++  visibility: hidden;
++}
++#opening {
++  position: fixed;
++  inset: 0;
++  z-index: 20;
++  display: grid;
++  place-items: center;
++  background: var(--surface);
++  padding: 1rem;
++  overflow-wrap: anywhere;
++}
++#warning {
++  max-height: 32%;
++  overflow: auto;
++  overflow-wrap: anywhere;
++  flex: none;
++}
++#warning button {
++  margin: 3px;
++  min-height: 36px;
++}
++#warning summary {
++  cursor: pointer;
++  text-decoration: underline;
++}
++#warning,`)
+
+[36] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+{}
+
+[37] tool exec call: store('splice6',`async(file,...edits)=>{let code='from pathlib import Path\\nf=Path('+JSON.stringify(file)+')\\ns=f.read_text()\\n';for(const [a,b,r] of edits)code+='a=s.index('+JSON.stringify(a)+')\\nb=s.index('+JSON.stringify(b)+',a+1)\\ns=s[:a]+'+JSON.stringify(r)+'+s[b:]\\n';await eval(load('r6'))("python3 - <<'PY'\\n"+code+'f.write_text(s)\\nPY')}`)
+await eval(load('splice6'))('web/app.js',
+['// A transport or gateway failure','    if (op === "prompt") checkAttachments([]);',`// Keep one immutable envelope per surface until the user resolves it.
+// Polling is read-only and can never confirm or repeat a send.
+function reviewSend() {
+  const id = selected;
+  const request = pendingSends.get(id);
+  if (!request?.failure || busy) return;
+  const { body } = request;
+  const target = row(body.id);
+  if (!target) return;
+  dialog("Review message",
+    "<p>Delivery to <strong>" + esc(target.name) + "</strong> is unconfirmed. Check the conversation first. Retrying uses the original message and request ID.</p>" +
+    '<p class="reviewMessage">' + esc(body.text) + "</p>" +
+    (body.files?.length ? "<p>Attachments · " + body.files.map(file => esc(attachmentLabel(file))).join(", ") + "</p>" : "") +
+    '<div class="line">' + button("close", "Cancel") + button("dismiss-send", "Dismiss warning") +
+    (connected ? submit("Retry original send") : "<p>Reconnect before retrying.</p>") + "</div>",
+    async () => {
+      if (!modal.open || selected !== id || request !== pendingSends.get(id) || navigation || busy) return;
+      if (!connected) return toast("Reconnect before retrying.",true);
+      modal.close();
+      await send(request);
+    });
+}
+async function deliver(id, request) {
+  pendingSends.set(id, request);
+  try {
+    const result = await execute(request.body);
+    if (pendingSends.get(id) !== request) return nul<truncated omitted_approx_tokens="278" />pendingSends.get(p.id) !== original) return;
+  if (!original && pendingSends.has(p.id)) return reviewSend();
+  const text = original?.body.text ?? prompt.value.trim();
+  if (!original) {
+  if (!text || $("#composer").hidden || mode === "choose") return;
+`],
+['  busy = true;\n  renderComposer(p);\n  try {\n    const sentMode = mode;', '    revisions.delete(p.id);',`  }
+  const request = original || newSend(p, text);
+  if (!request) return;
+  const sentMode = request.mode;
+  busy = true;
+  if (!$("#composer").hidden) renderComposer(p);
+  try {
+    const result = await deliver(p.id, request);
+    if (!result) return;
+    if (request.widget) return await refresh(true);
+    const id = request.body.op === "prompt" ? result.id : result.destination || p.id;
+    // A reply may arrive after an edit, switch, or a follow-up for a new turn.
+    const files = p.id === selected ? attachments : drafts.get(p.id)?.attachments || [];
+    if ((p.id === selected ? prompt.value : drafts.get(p.id)?.text)?.trim() !== text ||
+        files.length !== request.attachments.length || files.some((file,i)=>file !== request.attachments[i])) {
+      await refresh(true);
+      return;
+    }
+`])
+await eval(load('t6'))('web/app.js',
+['    case "review-send":',`    case "dismiss-send":
+      if (modal.open && pendingSends.get(selected)?.failure && !busy) {
+        pendingSends.delete(selected);
+        modal.close();
+        renderWarning();
+        prompt.focus();
+      }
+      break;
+    case "review-send":`],
+['  await deliver(body, alive);',`  if (pendingSends.has(p.id)) {
+    reviewSend();
+    return false;
+  }
+  if (!(await deliver(p.id, { body, widget: true })) || !alive()) return false;`])
+await eval(load('r6'))(load('toolenv')+`node --check web/app.js;rg -n 'pendingSend|deliver\\(' web/app.js;rg -n 'function (send|post)|const (api|post)' web/app.js |head -12`)
+
+[38] tool exec result: Script completed
+Wall time 0.4 seconds
+Output:
+
+mise WARN  tracking config: failed to ln -sf /private/tmp/bw141/recovery06/mise.toml /Users/mattriley/.local/state/mise/tracked-configs/e4ce69803fd6a48: Operation not permitted (os error 1)
+mise WARN  tracking config: failed to ln -sf /private/tmp/bw141/recovery06/package.json /Users/mattriley/.local/state/mise/tracked-configs/9f5287fe0ade0e7: Operation not permitted (os error 1)
+
+284:const pendingSends = new Map();
+692:    pendingSends.size
+707:  pendingSends.clear();
+1009:  for (const [id, { body }] of pendingSends) {
+1012:      body.files?.some(inaccessible)) pendingSends.delete(id);
+1085:  const pending = pendingSends.get(selected);
+3292:  const request = pendingSends.get(id);
+3304:      if (!modal.open || selected !== id || request !== pendingSends.get(id) || navigation || busy) return;
+3310:async function deliver(id, request) {
+3311:  pendingSends.set(id, request);
+3314:    if (pendingSends.get(id) !== request) return null;
+3315:    pendingSends.delete(id);
+3318:    if (pendingSends.get(id) !== request) return null;
+3320:      pendingSends.delete(id);
+3415:  if (original && pendingSends.get(p.id) !== original) return;
+3416:  if (!original && pendingSends.has(p.id)) return reviewSend();
+3440:    const result = await deliver(p.id, request);
+6188:        !pendingSends.has(selected) &&
+6588:      if (modal.open && pendingSends.get(selected)?.failure && !busy) {
+6589:        pendingSends.delete(selected);
+7489:  if (pendingSends.has(p.id)) {
+7493:  if (!(await deliver(p.id, { body, widget: true })) || !alive()) return false;
+526:function post(op, body, credential) {
+3412:async function send(original = null) {
