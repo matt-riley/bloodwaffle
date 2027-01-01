@@ -76,9 +76,15 @@ struct Composer: View {
             }
             if !draft.attachments.isEmpty { attachments(draft) }
             if let query, suggestions.query == query {
-                if suggestions.items.isEmpty {
-                    Text("No matching suggestions").font(textSize.metadata).foregroundStyle(Reading.secondary)
-                } else { choices }
+                if suggestions.items.isEmpty || suggestions.guessing {
+                    Text(suggestions.guessing ? "No matching suggestions. Did you mean?" : "No matching suggestions")
+                        .font(textSize.metadata).foregroundStyle(Reading.secondary)
+                }
+                if !suggestions.items.isEmpty { choices }
+                if suggestions.capped {
+                    Text("First 100 project entries. Others may not be listed.")
+                        .font(textSize.metadata).foregroundStyle(Reading.secondary)
+                }
             }
             if store.messages?.enabled == true && !draft.text.isEmpty && ConversationCopy(draft) == nil {
                 Label("This draft stays in memory because it contains a sign-in link or exceeds 64 KiB.",
@@ -146,7 +152,7 @@ struct Composer: View {
                     }
                     deliveryMenu(draft).layoutPriority(1)
                     if agent && !place.running {
-                        ModelMenu(state: state, model: binding(\.model), thinking: binding(\.thinking))
+                        ModelMenu(store: store, state: state, model: binding(\.model), thinking: binding(\.thinking))
                     }
                     Spacer(minLength: 0)
                     if !place.running {
@@ -186,6 +192,10 @@ struct Composer: View {
                         .padding(8).background(Reading.subtle, in: RoundedRectangle(cornerRadius: 6))
                         .allowsHitTesting(false)
                 }
+            }
+            if draft.audience == .review {
+                Text(verbatim: Audience.reviewNotice(state.effectiveModel(draft.model)))
+                    .font(textSize.metadata).foregroundStyle(Reading.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if agent && !place.running && state.effectiveModel(draft.model) != state.effectiveModel(state.model) {
                 Label(ModelMenu.warning, systemImage: "person.2").font(textSize.metadata).foregroundStyle(Reading.secondary)
@@ -240,7 +250,8 @@ struct Composer: View {
             }
             if state.canReview {
                 mode(.agent, draft)
-                mode(.inspect, draft)
+                if state.supportsInspect { mode(.inspect, draft) }
+                if state.supportsReview { mode(.review, draft) }
                 if let plan = state.actions.first(where: { $0.op == "compose" }) {
                     Button {
                         guard store.selection == place.id else { return }
@@ -253,7 +264,7 @@ struct Composer: View {
             }
             if state.canRequest {
                 mode(.request, draft)
-                mode(.requestInspect, draft)
+                if state.supportsInspect { mode(.requestInspect, draft) }
                 mode(.requestPlan, draft)
             }
             mode(.team, draft)
@@ -375,7 +386,7 @@ struct Composer: View {
                         Button { pick(i) } label: {
                             HStack {
                                 Text(verbatim: item.name).bold()
-                                Text(verbatim: item.description).foregroundStyle(Reading.secondary).lineLimit(1)
+                                Text(verbatim: item.detail).foregroundStyle(Reading.secondary).lineLimit(1)
                                 Spacer()
                                 Text(item.kind.capitalized).font(textSize.metadata)
                             }
@@ -383,7 +394,7 @@ struct Composer: View {
                             .background(i == suggestions.index ? Reading.subtle : Color.clear,
                                         in: RoundedRectangle(cornerRadius: 6))
                         }
-                        .buttonStyle(.plain).id(i)
+                        .buttonStyle(.plain).id(i).help(item.path ?? "")
                         .accessibilityAddTraits(i == suggestions.index ? .isSelected : [])
                     }
                 }
@@ -417,6 +428,7 @@ private extension Audience {
         switch self {
         case .agent: "Ask about your code, @mention a document or type /…"
         case .inspect: "Inspect code or request a read-only review…"
+        case .review: "Review current changes without editing…"
         case .team: "Message everyone in this session…"
         case .request: "Ask a teammate to run the agent…"
         case .requestInspect: "Ask a teammate for a read-only inspection…"
@@ -429,6 +441,7 @@ private extension Audience {
 }
 
 private struct ModelMenu: View {
+    let store: WorkspaceStore
     let state: Snapshot
     @Binding var model: String
     @Binding var thinking: String
@@ -479,6 +492,7 @@ private struct ModelMenu: View {
                             ForEach(group.items, id: \.self) { Text(verbatim: $0) }
                         }
                     }
+                    if usage.contextShortened { shortened(usage) }
                 }
             }
             Divider()
@@ -509,6 +523,28 @@ private struct ModelMenu: View {
                 Text(Self.warning).foregroundStyle(Reading.secondary)
             }
             .padding(12).frame(width: 360, height: 330)
+        }
+    }
+
+    private func shortened(_ usage: ModelUsage) -> some View {
+        Menu("Context shortened") {
+            Section("Last request. The conversation is unchanged.") {
+                ForEach(usage.contextNotes(), id: \.self) { Text(verbatim: $0) }
+            }
+            let sources = usage.recall?.sources ?? []
+            ForEach(sources.indices, id: \.self) { i in
+                let source = sources[i]
+                let entry = source.entry(in: state.events)
+                Menu(source.title + " · " + source.status) {
+                    if let entry {
+                        Text(verbatim: entry.name + " · " + entry.text.prefix(80).split(whereSeparator: \.isNewline).joined(separator: " "))
+                        Button("Open message") { store.openSource(source.event, displayed: state) }
+                        if source.canQuote {
+                            Button("Quote in draft") { store.quoteSource(source, displayed: state) }
+                        }
+                    } else { Text(source.missing) }
+                }
+            }
         }
     }
 

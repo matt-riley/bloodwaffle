@@ -6,7 +6,7 @@ import WaffleCore
 private struct RequestScenario: Decodable {
     let op: String
     let id, subject, role: UInt64?
-    let text, requestId, stamp, model, thinking, name, kind, turn: String?
+    let text, requestId, stamp, model, thinking, name, kind, turn, purpose, review: String?
     let flag: Bool?
     let target: ReviewedModel?
     let revision: ReviewedRevision?
@@ -18,7 +18,8 @@ private struct RequestScenario: Decodable {
         case "prompt", "plan":
             guard let id, let target, let text, let requestId else { throw ClientError.malformed }
             return try Command.prompt(op, id: id, text: text, requestId: requestId, target: target,
-                                      revision: revision, model: model, thinking: thinking, files: files)
+                                      revision: revision, model: model, thinking: thinking, files: files,
+                                      purpose: purpose, review: review)
         case "approve", "approve-plan":
             guard let approval else { throw ClientError.malformed }
             return try Command.approval(approval, event: subject)

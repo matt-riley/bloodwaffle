@@ -263,7 +263,7 @@ extension ModelOptions {
     }
 }
 
-private func quantity(_ count: UInt64, _ unit: String, locale: Locale) -> String {
+func quantity(_ count: UInt64, _ unit: String, locale: Locale) -> String {
     count.formatted(.number.locale(locale)) + " " + unit + (count == 1 ? "" : "s")
 }
 
@@ -311,6 +311,7 @@ package struct ModelUsage: Decodable {
     package let creationTokens: UInt64?
     package let inputKnown, outputKnown, cachedKnown, creationKnown: Bool?
     package let turn, session: UsageTotals?
+    package let recall: ContextRecall?
 
     package func details(locale: Locale = .current) -> [UsageDetails] {
         let latest = UsageTotals(requests: 1,

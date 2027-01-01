@@ -78,6 +78,21 @@ export async function contracts(t, encode, executable) {
   await send(prompt);
   await send({ ...prompt, model: "" }, 409);
   assert.equal(requests.length, 1);
+  const review = {
+    ...prompt,
+    requestId: "review",
+    text: "Review",
+    purpose: "inspect",
+    review: "changes",
+  };
+  await send(review);
+  await done(id);
+  await send(review);
+  // Omitting the activation changes the request, so it is not a retry.
+  await api(token, { ...build(review), review: undefined }, 409);
+  const reviewed = (await state()).events.findLast((e) => e.kind === "prompt");
+  assert.equal(reviewed.detail, "Reviewing HEAD to working tree");
+  assert.equal(reviewed.purpose, "inspect");
   // No catalogue field is required on a legacy prompt.
   await call("prompt", { id, text: "Prior client" });
   await done(id);

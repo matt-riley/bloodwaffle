@@ -5,6 +5,7 @@ Bloodwaffle uses a flat JSON object at `POST /api`. Start with [the web builders
 | Operation | Evidence carried by the request |
 | --- | --- |
 | `prompt`, `plan` | `id` identifies the session or parent space. Send `kind: "reviewed-model"`, the model catalogue in `token`, the effective model in `name`, effective thinking in `cursor` and the selected project in `folder`. Include both `subject` (document ID) and `version` for a plan revision. A web `/plan` prompt is converted to a plan by the server before receipt comparison. |
+| `prompt` with `review: "changes"` | The same fields plus `purpose: "inspect"`. Starts one [changes review](run-policy.md#changes-review). The server rejects the field on any other operation, with `purpose: "code"` or with another value. |
 | `approve`, `approve-plan` | Take the same model fields from the session's approval target. `subject` identifies the shared request or plan document. `serial` holds the active plan document, `version` its reviewed version and `flag` the planning state. Retain zero and false when there is no plan. The server reads the original shared text. |
 | `steer`, `follow_up`, `abort`, `dialog` | `token` identifies the displayed live turn, including its server instance. `dialog` adds the decision ID in `name`. For a confirmation, `flag: true` allows one call. Legacy `kind: "cancel"` declines without an explanation. |
 | `invite`, `withdraw`, `grant`, `inherit`, `privacy` | `id` identifies the shared place and `token` is the stamp returned by its `share` call. Invitation roles are 1 through 4. A direct grant may use 0. Removing a grant uses `inherit`. |
@@ -25,6 +26,8 @@ A client supporting `repeatChecks` sends `repeatChecks: true` when starting a co
 ## Compatibility and retries
 
 Save the original command before delivery. A lost response can be retried with that same command. A changed payload requires a new request ID. The server compares its [existing receipt projection](../src/sends.blood) before a live-turn check, so a replay can succeed even after the turn ends. It retains up to 256 receipts per sender for one day. The legacy and first native receipt formats remain readable.
+
+Send `review` only if the session's `capabilities` include `review-changes`. Keep `review`, `decisions`, `repeatChecks` and the Jev settings (`jevClient`, `jevStamp` and `jevOptOut`) unchanged when retrying a request. Changing any of these settings under the same request ID returns a conflict. Read-only reviews never offer interactive questions or Ask Jev, even when the client supports them. Earlier receipts remain valid.
 
 Older clients can omit optional model, turn and access guards on ordinary sends, controls and access edits. A reviewed approval requires its model evidence. The current builders require the appropriate guards. If a reviewed action conflicts, reload the relevant view and ask for another action. Never replace a stale token on a pending command.
 
