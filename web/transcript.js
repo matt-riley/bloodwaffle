@@ -109,9 +109,84 @@ export function transcriptGroups(events) {
   return groups;
 }
 
-// The server records checks as text. Keep the report intact and surface
-// its warnings ahead of it. Neither the report nor the write list binds
-// a check to the checkout as it exists now.
+const VALID_RESULTS = new Set([
+  "tested",
+  "static",
+  "static_only",
+  "failed",
+  "unverified",
+  "unsupported",
+  "partial",
+]);
+const VALID_EVIDENCE = new Set(["tests", "static", "none"]);
+
+function verificationSummary(event) {
+  if (typeof event.detail === "string" && event.detail.trim()) {
+    try {
+      const parsed = JSON.parse(event.detail);
+      if (
+        parsed &&
+        typeof parsed === "object" &&
+        !Array.isArray(parsed) &&
+        VALID_RESULTS.has(parsed.result) &&
+        VALID_EVIDENCE.has(parsed.evidence)
+      ) {
+        const failed = parsed.failed === true || parsed.result === "failed";
+        const staticOnly =
+          parsed.result === "static_only" ||
+          (Array.isArray(parsed.staticOnly) && parsed.staticOnly.length > 0);
+        return {
+          result: parsed.result,
+          evidence: parsed.evidence,
+          failed,
+          staticOnly,
+          incomplete: parsed.incomplete === true || failed || staticOnly,
+        };
+      }
+    } catch {
+      // Fall back to text parsing for older or non-JSON verification events.
+    }
+  }
+  const text = event.text ?? "";
+  const lines = text.split("\n");
+  const failed = lines.some((l) => l.startsWith("Failed · "));
+  const staticOnly = lines.some((l) =>
+    l.startsWith("Static checks only, no tests ran · "),
+  );
+  const unverified = lines.some((l) => l.startsWith("Unverified · "));
+  const unsupported = lines.some((l) => l.startsWith("No recognised check · "));
+  const partial = lines.some((l) => l.startsWith("Partial scan."));
+  const gap = lines.some((l) =>
+    /^(Unverified · |Static checks only, no tests ran · |No tests ran · |Exited successfully, test count unknown · |No recognised check · |Review debug markers · |Partial scan\.)/.test(
+      l,
+    ),
+  );
+  const hasTests = lines.some((l) => l.startsWith("Passed · project tests · "));
+  const hasStatic = lines.some((l) =>
+    /^Passed · (syntax|static|lint|project check) · /.test(l),
+  );
+  const evidence = hasTests ? "tests" : hasStatic ? "static" : "none";
+  const result = failed
+    ? "failed"
+    : unverified
+      ? "unverified"
+      : staticOnly
+        ? "static_only"
+        : unsupported
+          ? "unsupported"
+          : partial
+            ? "partial"
+            : hasTests
+              ? "tested"
+              : hasStatic
+                ? "static"
+                : "unverified";
+  return { result, evidence, failed, staticOnly, incomplete: failed || gap };
+}
+
+// The server records checks as text and structured detail. Keep the report
+// intact and surface its warnings ahead of it. Neither the report nor the
+// write list binds a check to the checkout as it exists now.
 export function turnReview(snapshot, row) {
   if (
     snapshot.work !== true ||
@@ -134,13 +209,37 @@ export function turnReview(snapshot, row) {
   const machine = events.filter((e) => e.author === 0);
   const [outcome] = activity(row, { selected: row.id, events });
   if (!["Finished", "Stopped", "Failed"].includes(outcome)) return;
-  const reports = machine
-    .filter((e) => e.kind === "verification")
-    .map((e) => e.text);
+  const verifications = machine.filter((e) => e.kind === "verification");
+  const reports = verifications.map((e) => e.text);
+  const summaries = verifications.map(verificationSummary);
   const drift = machine.filter((e) => e.kind === "drift").map((e) => e.text);
   const run =
     snapshot.lastRun?.folder === snapshot.folder ? snapshot.lastRun : undefined;
-  const failed = reports.some((text) => /^Failed · /m.test(text));
+  const failed = summaries.some((s) => s.failed);
+  const staticOnly = summaries.some((s) => s.staticOnly);
+  const evidence = summaries.some((s) => s.evidence === "tests")
+    ? "tests"
+    : summaries.some((s) => s.evidence === "static")
+      ? "static"
+      : "none";
+  const result =
+    summaries.length === 0
+      ? "none"
+      : failed
+        ? "failed"
+        : summaries.some((s) => s.result === "unverified")
+          ? "unverified"
+          : staticOnly
+            ? "static_only"
+            : summaries.some((s) => s.result === "unsupported")
+              ? "unsupported"
+              : summaries.some((s) => s.result === "partial")
+                ? "partial"
+                : summaries.some((s) => s.result === "tested")
+                  ? "tested"
+                  : summaries.some((s) => s.result === "static")
+                    ? "static"
+                    : "unverified";
   const lastReport = machine.findLastIndex((e) => e.kind === "verification");
   const laterActivity =
     lastReport >= 0 &&
@@ -150,11 +249,7 @@ export function turnReview(snapshot, row) {
   const incomplete =
     outcome !== "Finished" ||
     failed ||
-    reports.some((text) =>
-      /^(Unverified · |No tests ran · |Exited successfully, test count unknown · |No recognised check · |Review debug markers · |Partial scan\.)/m.test(
-        text,
-      ),
-    ) ||
+    summaries.some((s) => s.incomplete) ||
     machine.some(
       (e) =>
         e.kind === "notice" &&
@@ -162,7 +257,17 @@ export function turnReview(snapshot, row) {
           "Verification was interrupted. This is the last complete answer.",
     ) ||
     laterActivity;
-  return { outcome, failed, incomplete, reports, drift, run };
+  return {
+    outcome,
+    result,
+    evidence,
+    staticOnly,
+    failed,
+    incomplete,
+    reports,
+    drift,
+    run,
+  };
 }
 
 function textPart(tag, value, cls) {

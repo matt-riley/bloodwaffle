@@ -14,7 +14,14 @@ struct TurnReviewView: View {
     private var status: String {
         var labels: [String] = []
         if result.incomplete { labels.append("Verification incomplete") }
-        if result.failed { labels.append("Check failed") }
+        if result.failed {
+            labels.append("Check failed")
+        } else if result.staticOnly {
+            labels.append("Static check passed")
+            labels.append("No behavioural tests")
+        } else if result.result == "static" {
+            labels.append("Static check passed")
+        }
         labels.append(result.reports.isEmpty ? "No recorded checks" : "Current status unknown")
         return labels.joined(separator: " · ")
     }
