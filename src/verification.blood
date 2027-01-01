@@ -123,14 +123,15 @@ fn go_package(path: str, files: Vec<str>, opts: Settings, dir: str) -> str needs
 }
 
 fn shell_evidence(mut gate: Verification, start: Sample, failed: bool, opts: Settings, dir: str, call: Call, output: str,
-    mut observed: Vec<Observation>, cancelled: std.sync.Atomic<bool>) needs { Native, std.sys.Fs } {
+    mut observed: Vec<Observation>, cancelled: std.sync.Atomic<bool>) -> ShellOutcome needs { Native, std.sys.Fs } {
+    let outcome = ShellOutcome { callKey: diag_call_key(call), failed }
     let now = sample_project(opts, dir, true, observed, cancelled)
     let updates = differences(start, now, cancelled)
-    if cancelled.load(.Relaxed) { return }
-    if start.partial || now.partial { gate.partial = true }
+    if cancelled.load(.Relaxed) { outcome.partial = true; return outcome }
+    if start.partial || now.partial { gate.partial = true; outcome.partial = true }
     let markers = start.markers.clone()
     for delta in updates {
-        if cancelled.load(.Relaxed) { return }
+        if cancelled.load(.Relaxed) { outcome.partial = true; return outcome }
         // Suppress only this observed transition. Keep the last read hash
         // intact so a shell edit never authorises a stale file-tool write.
         let path = "${opts.folder}/${delta.path}"
@@ -143,8 +144,9 @@ fn shell_evidence(mut gate: Verification, start: Sample, failed: bool, opts: Set
         for marker in markers { if marker.path == delta.path { prior.push(marker.hash.clone()) } }
         mark_edit(mut gate, delta.path, delta.before, delta.after, prior)
     }
-    if !updates.is_empty() || gate.edits.is_empty() { return }
-    let .Ok(doc) = try std.json.Doc.parse(call.args) else { return }
+    outcome.changedFiles = !updates.is_empty()
+    if !updates.is_empty() || gate.edits.is_empty() { return outcome }
+    let .Ok(doc) = try std.json.Doc.parse(call.args) else { return outcome }
     let command = field(doc.root(), "command").trim()
     let files: Vec<str> = []
     for file in now.files { files.push(file.path.clone()) }
@@ -155,7 +157,7 @@ fn shell_evidence(mut gate: Verification, start: Sample, failed: bool, opts: Set
     let relevant = false
     let broken = failed
     for entry in mut gate.edits {
-        if cancelled.load(.Relaxed) { return }
+        if cancelled.load(.Relaxed) { outcome.partial = true; return outcome }
         if !check_covers(command, entry.path, files) { continue }
         let hash = disk_hash("${opts.folder}/${entry.path}") ?? ""
         if hash != entry.current { continue }
@@ -175,6 +177,11 @@ fn shell_evidence(mut gate: Verification, start: Sample, failed: bool, opts: Set
         entry.checks.push(CheckResult { command: command.clone(), failed: unsuccessful, activity })
     }
     if relevant && broken { gate.failures += 1 }
+    outcome.recognised = relevant
+    outcome.failed = broken
+    if relevant { outcome.commandKey = diag_command_key(command) }
+    if !outcome.partial { outcome.revision = diag_revision(gate) }
+    outcome
 }
 
 fn add_summary(mut list: Vec<str>, value: str) {

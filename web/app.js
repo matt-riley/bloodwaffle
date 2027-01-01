@@ -3063,7 +3063,7 @@ function renderChat(p, saved) {
     '"></div><div class="blank"></div>' +
     '<div class="runReview"></div>' +
     '<article class="entry live"><div class="author"><img width="20" height="20" alt="" src="/waffle-20.svg"><h2>Bloodwaffle</h2><small><span class="liveStep"></span><span role="timer" aria-live="off"></span></small></div>' +
-    '<div class="body"></div><details><summary>Progress</summary><pre></pre></details></article>';
+    '<p class="liveAdvisory" hidden></p><div class="body"></div><details><summary>Progress</summary><pre></pre></details></article>';
   setHTML(el, layout);
   const changed = renderEvents(el.firstElementChild, p);
   setHTML(el.querySelector(".runReview"), reviewHTML(p));
@@ -3094,6 +3094,9 @@ function renderChat(p, saved) {
   if (p.running && !document.hidden && connected)
     clock.show(tail, live, activity(p, state)[0]);
   else clock.stop();
+  const advisory = tail.querySelector(".liveAdvisory");
+  advisory.hidden = !live.advisory;
+  advisory.textContent = live.advisory || "";
   // Only committed snapshots contain server-rendered Markdown. A growing
   // fence or link stays literal until that trusted fragment is available.
   streamText(tail.querySelector(".body"), live.partial);

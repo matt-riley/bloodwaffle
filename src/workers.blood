@@ -118,6 +118,8 @@ struct Job {
     inspectionId: u64 = 0
     inspected: Option<Inspection> = .None
     lastFailed: bool = false
+    lastTimedOut: bool = false
+    diagnosis: Diagnosis = Diagnosis {}
     reminder: str = ""
     reminderRevision: str = ""
 }
@@ -434,6 +436,7 @@ fn control(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64 = 0) needs
                         j.reminder = ""
                         j.reminderRevision = ""
                     }
+                    j.diagnosis = Diagnosis {}
                     if narrow && j.purpose != .Inspect {
                         j.purpose = .Inspect
                         let note = if !j.children.is_empty() {
@@ -502,7 +505,11 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Setti
         job.scan = 0
         if opts.coding.maxBytes < result.coding.maxBytes || opts.coding.maxLines < result.coding.maxLines {
             record_tool(mut db, i, mut job, "Output limits changed during the search. Retry.", true, now)
-        } else { record_tool(mut db, i, mut job, result.text, result.failed, now) }
+        } else {
+            record_tool(mut db, i, mut job, result.text, result.failed, now)
+            let safe = db.places[i].conversation[db.places[i].conversation.len() - 1].text.clone()
+            diagnosis_tool_result(mut job.diagnosis, call, safe, result.failed, opts, job.gate)
+        }
         return true
     }
     if job.children.is_empty() {
@@ -587,8 +594,16 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Setti
         .Ok(msg) => {
             if !msg.written.is_empty() { note_run_file(mut db.places[i].lastRun, opts.folder, msg.written) }
             record_tool(mut db, i, mut job, msg.text, false, now, msg.fullRead)
+            let safe = db.places[i].conversation[db.places[i].conversation.len() - 1].text.clone()
+            diagnosis_tool_result(mut job.diagnosis, call, safe, false, opts, job.gate)
         }
-        .Err(e) => record_tool(mut db, i, mut job, e.error, true, now)
+        .Err(e) => {
+            record_tool(mut db, i, mut job, e.error, true, now)
+            if e.status != 403 {
+                let safe = db.places[i].conversation[db.places[i].conversation.len() - 1].text.clone()
+                diagnosis_tool_result(mut job.diagnosis, call, safe, true, opts, job.gate)
+            }
+        }
     }
     true
 }
@@ -706,7 +721,13 @@ fn complete_response(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64, 
     if preserve && !job.reminder.is_empty() {
         db.places[i].conversation.push(Message { role: "user", text: job.reminder.clone() })
     }
+    if preserve && !job.diagnosis.pendingNote.is_empty() {
+        db.places[i].conversation.push(Message { role: "user", text: job.diagnosis.pendingNote.clone() })
+    }
     job.reminder = ""
+    job.diagnosis.pendingNote = ""
+    job.diagnosis.reason = ""
+    job.diagnosis.advisoryKey = ""
     let prior = db.places[i].journal.provisional
     if job.flow.calls.is_empty() && prior != 0 {
         if !preserve && (try db.places[i].conversation.remove(prior - 1)).is_err() {
@@ -773,7 +794,7 @@ fn dispatch_model(mut place: Place, mut job: Job, move opts: Settings, cfg: Conf
     let history = place.conversation.len()
     // History stays append-only and untrimmed while this job owns the
     // session. Re-read mutable settings and trusted files for every attempt.
-    let inputs = fingerprint("$role:$history:${job.activeFrom}:${std.json.encode(opts)}:${job.reminder}")
+    let inputs = fingerprint("$role:$history:${job.activeFrom}:${std.json.encode(opts)}:${job.reminder}:${job.diagnosis.pendingNote}")
     if retrying && inputs != job.retryInputs {
         fail conflict("The model request changed while waiting to retry. Review the current settings and instructions.")
     }
@@ -790,6 +811,9 @@ fn dispatch_model(mut place: Place, mut job: Job, move opts: Settings, cfg: Conf
     append_inputs(mut place, job.prepared)
     if !job.reminder.is_empty() {
         place.conversation.push(Message { role: "user", text: job.reminder.clone() })
+    }
+    if !job.diagnosis.pendingNote.is_empty() {
+        place.conversation.push(Message { role: "user", text: job.diagnosis.pendingNote.clone() })
     }
     let result = try request_model(job.model, opts, place.conversation, job.activeFrom, job.compact, mut job.flow, mut job.delivered)
     place.conversation.truncate(history)
@@ -844,10 +868,12 @@ fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> 
     if job.round >= 80 { job.error = "The agent reached its 80-request limit."; return true }
     if !job.steer.is_empty() {
         job.sending = std.mem.take(mut job.steer)
+        job.diagnosis = Diagnosis {}
     } else if job.round > 0 && job.tools.is_empty() && job.reminder.is_empty() && !job.follow.is_empty() {
         job.sending = std.mem.take(mut job.follow)
         job.activeFrom = db.places[i].conversation.len()
         job.compact = false
+        job.diagnosis = Diagnosis {}
     }
     if !job.sending.is_empty() {
         for item in job.sending {

@@ -48,6 +48,11 @@ extension NativeIntegration {
         let waiting = try activityProjection(["live": ["turn": "first", "model": "local/test", "waitingForModel": true]], row: row)
         precondition(waiting.live.waitLabel(seconds: 3) == "No reply yet")
         precondition(waiting.live.waitLabel(seconds: 10) == "Waiting for local/test")
+        precondition(waiting.live.advisory == nil)
+        let advised = try activityProjection([
+            "live": ["turn": "first", "model": "local/test", "advisory": "Two revised fixes failed the same check — asked for one new observation."]
+        ], row: row)
+        precondition(advised.live.advisory == "Two revised fixes failed the same check — asked for one new observation.")
     }
 
     private static func activityProjection(_ fixture: [String: Any], row: [String: Any]) throws -> Snapshot {

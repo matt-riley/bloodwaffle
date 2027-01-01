@@ -140,6 +140,7 @@ package struct Snapshot: Decodable {
     package let lastRun: RunFiles?
     package struct Live: Decodable {
         package let partial, tool, progress: String
+        package let advisory: String?
         package var turn: String?
         package let model: String?
         package let purpose: String?
@@ -147,7 +148,7 @@ package struct Snapshot: Decodable {
         package let dialogs: [Decision]
         package let approvalMs: UInt64?
         private let received = ContinuousClock.now
-        private enum CodingKeys: String, CodingKey { case partial, tool, progress, turn, dialogs, approvalMs, model, purpose, waitingForModel }
+        private enum CodingKeys: String, CodingKey { case partial, tool, progress, advisory, turn, dialogs, approvalMs, model, purpose, waitingForModel }
 
         package func waitLabel(seconds: Int) -> String? {
             guard seconds >= 3, turn?.isEmpty == false, dialogs.isEmpty, tool.isEmpty, partial.isEmpty, progress.isEmpty else { return nil }

@@ -13,10 +13,11 @@ struct Inspection {
     note: str = ""
     partial: bool = false
     verdict: Verdict = Verdict {}
+    outcome: ShellOutcome = ShellOutcome {}
 }
 
 struct InspectionTask {
-    state: Inspection, dir: str, coding: Coding, call: Call = Call {}, output: str = "", failed: bool = false
+    state: Inspection, dir: str, coding: Coding, call: Call = Call {}, output: str = "", failed: bool = false, timedOut: bool = false
 }
 
 fn inspect_project(mut task: InspectionTask, cancelled: std.sync.Atomic<bool>) needs { Native, std.sys.Fs } {
@@ -25,8 +26,11 @@ fn inspect_project(mut task: InspectionTask, cancelled: std.sync.Atomic<bool>) n
         .Drift => task.state.note = drift_note(mut task.state.observed, task.state.baseline, opts, task.dir,
             mut task.state.partial, cancelled)
         .BeforeShell => task.state.baseline = sample_project(opts, task.dir, true, task.state.observed, cancelled)
-        .AfterShell => shell_evidence(mut task.state.gate, task.state.baseline, task.failed, opts, task.dir,
-            task.call, task.output, mut task.state.observed, cancelled)
+        .AfterShell => {
+            task.state.outcome = shell_evidence(mut task.state.gate, task.state.baseline, task.failed,
+                opts, task.dir, task.call, task.output, mut task.state.observed, cancelled)
+            task.state.outcome.timedOut = task.timedOut
+        }
         .Settle => {
             task.state.verdict = conclude(mut task.state.gate, opts, task.dir, cancelled)
             if task.state.verdict.reminder.is_empty() { task.state.baseline = sample_project(opts, task.dir, false, [], cancelled) }
@@ -66,6 +70,7 @@ fn start_inspection(mut scans: Scans, job: Job, place: Place, opts: Settings, di
             input.call = job.tools[job.next - 1].clone()
             input.output = place.conversation[place.conversation.len() - 1].text.clone()
             input.failed = job.lastFailed
+            input.timedOut = job.lastTimedOut
         }
         .Settle => input.state.gate = job.gate.clone()
         _ => ()
@@ -92,7 +97,12 @@ fn inspection_step(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: S
         job.inspected = .None
         job.flow.progress = ""
         job.baseline = Sample {}
-        if kind == .AfterShell { job.gate.partial = true; job.shellStart = Sample {} }
+        if kind == .AfterShell {
+            job.gate.partial = true
+            job.shellStart = Sample {}
+            job.lastTimedOut = false
+            diagnosis_drop_uncertain(mut job.diagnosis)
+        }
         if kind == .Settle { return complete_response(mut db, i, mut job, cfg, now, Verdict {}) }
         return true
     }
@@ -108,7 +118,13 @@ fn inspection_step(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: S
     }
     let .Some(result) = std.mem.take(mut job.inspected) else { return false }
     job.inspectionId = 0
-    if result.epoch != scans.epoch || result.root != opts.folder || result.kind != kind { return true }
+    if result.epoch != scans.epoch || result.root != opts.folder || result.kind != kind {
+        if kind == .AfterShell {
+            job.lastTimedOut = false
+            diagnosis_drop_uncertain(mut job.diagnosis)
+        }
+        return true
+    }
     job.inspection = .Idle
     job.flow.progress = ""
     match kind {
@@ -131,7 +147,11 @@ fn inspection_step(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: S
         .AfterShell => {
             db.places[i].observed = result.observed
             job.shellStart = Sample {}
+            job.lastTimedOut = false
             job.gate = result.gate
+            if job.steer.is_empty() && !job.stopping {
+                diagnosis_after_shell(mut job.diagnosis, result.outcome)
+            }
             job.unsaved = true
         }
         .Settle => {

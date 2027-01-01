@@ -1,0 +1,173 @@
+namespace bloodwaffle
+
+test "diagnosis triggers once on two distinct post-edit revisions and resets on pass" {
+    provide { Native } {
+        let d = Diagnosis {}
+        let cmd = diag_command_key("npm test")
+        let call = diag_call_key(Call { name: "bash", args: r#"{"command":"npm test"}"# })
+        let rev1 = fingerprint("app.js:v1")
+        let rev2 = fingerprint("app.js:v2")
+        let rev3 = fingerprint("app.js:v3")
+
+        // First post-edit failure: no advisory yet.
+        diagnosis_after_shell(mut d, ShellOutcome { commandKey: cmd.clone(), callKey: call.clone(), revision: rev1.clone(), recognised: true, failed: true })
+        assert d.pendingNote.is_empty() && d.reason.is_empty()
+
+        // Second failure on a distinct post-edit revision: one bounded advisory.
+        diagnosis_after_shell(mut d, ShellOutcome { commandKey: cmd.clone(), callKey: call.clone(), revision: rev2.clone(), recognised: true, failed: true })
+        assert d.pendingNote.starts_with("Diagnosis note:")
+        assert d.pendingNote.len() <= DIAG_NOTE_BYTES
+        assert d.pendingNote.contains("Two attempted fixes")
+        assert !d.pendingNote.contains("timeout")
+        assert !d.reason.is_empty()
+
+        // Clear delivered note; third distinct revised failure in the same streak emits no second note.
+        d.pendingNote = ""
+        d.reason = ""
+        diagnosis_after_shell(mut d, ShellOutcome { commandKey: cmd.clone(), callKey: call.clone(), revision: rev3.clone(), recognised: true, failed: true })
+        assert d.pendingNote.is_empty() && d.reason.is_empty()
+
+        // Passing the check resets the streak so a later two-fix streak can advise once again.
+        diagnosis_after_shell(mut d, ShellOutcome { commandKey: cmd.clone(), callKey: call.clone(), revision: rev3.clone(), recognised: true, failed: false })
+        diagnosis_after_shell(mut d, ShellOutcome { commandKey: cmd.clone(), callKey: call.clone(), revision: rev1.clone(), recognised: true, failed: true })
+        assert d.pendingNote.is_empty()
+        diagnosis_after_shell(mut d, ShellOutcome { commandKey: cmd.clone(), callKey: call.clone(), revision: rev2.clone(), recognised: true, failed: true })
+        assert d.pendingNote.starts_with("Diagnosis note:")
+    }
+}
+
+test "diagnosis distinguishes unchanged reruns, scopes, changed inputs, timeouts and evictions" {
+    provide { Native } {
+        // Different scopes do not cross-count.
+        let scoped = Diagnosis {}
+        let rootCmd = diag_command_key("npm test")
+        let subCmd = diag_command_key("cd lib && npm test")
+        assert rootCmd != subCmd
+        assert diag_command_key("cd ./lib/ && npm   test") == subCmd
+        diagnosis_after_shell(mut scoped, ShellOutcome { commandKey: rootCmd.clone(), callKey: "c1", revision: "r1", recognised: true, failed: true })
+        diagnosis_after_shell(mut scoped, ShellOutcome { commandKey: subCmd.clone(), callKey: "c2", revision: "r2", recognised: true, failed: true })
+        assert scoped.pendingNote.is_empty()
+
+        // Three identical failures without change produce one weaker note on the third call.
+        let rerun = Diagnosis {}
+        diagnosis_after_shell(mut rerun, ShellOutcome { commandKey: rootCmd.clone(), callKey: "same", revision: "r1", recognised: true, failed: true })
+        diagnosis_after_shell(mut rerun, ShellOutcome { commandKey: rootCmd.clone(), callKey: "same", revision: "r1", recognised: true, failed: true })
+        assert rerun.pendingNote.is_empty()
+        diagnosis_after_shell(mut rerun, ShellOutcome { commandKey: rootCmd.clone(), callKey: "same", revision: "r1", recognised: true, failed: true })
+        assert rerun.pendingNote.contains("three times without changes")
+        assert !rerun.pendingNote.contains("Two attempted fixes")
+        assert rerun.pendingNote.len() <= DIAG_NOTE_BYTES
+        rerun.pendingNote = ""
+        diagnosis_after_shell(mut rerun, ShellOutcome { commandKey: rootCmd.clone(), callKey: "same", revision: "r1", recognised: true, failed: true })
+        assert rerun.pendingNote.is_empty()
+
+        // Changed files or partial scans yield uncertain evidence and no two-fix assertion.
+        let unstable = Diagnosis {}
+        diagnosis_after_shell(mut unstable, ShellOutcome { commandKey: rootCmd.clone(), callKey: "c1", revision: "r1", recognised: true, failed: true, changedFiles: true })
+        diagnosis_after_shell(mut unstable, ShellOutcome { commandKey: rootCmd.clone(), callKey: "c1", revision: "r2", recognised: true, failed: true, partial: true })
+        diagnosis_after_shell(mut unstable, ShellOutcome { commandKey: rootCmd.clone(), callKey: "c1", revision: "r3", recognised: true, failed: true })
+        assert unstable.pendingNote.is_empty()
+
+        // Host timeout flag suggests narrowing the check.
+        let timed = Diagnosis {}
+        diagnosis_after_shell(mut timed, ShellOutcome { commandKey: rootCmd.clone(), callKey: "c1", revision: "r1", recognised: true, failed: true, timedOut: false })
+        diagnosis_after_shell(mut timed, ShellOutcome { commandKey: rootCmd.clone(), callKey: "c1", revision: "r2", recognised: true, failed: true, timedOut: true })
+        assert timed.pendingNote.contains("host timeout") && timed.pendingNote.contains("narrower check")
+        assert timed.pendingNote.len() <= DIAG_NOTE_BYTES
+
+        // Evicted entries (max 8) do not trigger a stale two-fix cue.
+        let evicted = Diagnosis {}
+        diagnosis_after_shell(mut evicted, ShellOutcome { commandKey: rootCmd.clone(), callKey: "c0", revision: "r1", recognised: true, failed: true })
+        for k in 0..8u64 {
+            diagnosis_after_shell(mut evicted, ShellOutcome { commandKey: "other-$k", callKey: "o-$k", revision: "rx", recognised: true, failed: true })
+        }
+        assert evicted.records.len() == DIAG_HISTORY_LIMIT
+        diagnosis_after_shell(mut evicted, ShellOutcome { commandKey: rootCmd.clone(), callKey: "c0", revision: "r2", recognised: true, failed: true })
+        assert evicted.pendingNote.is_empty()
+    }
+}
+
+test "diagnosis read loop cue fires only on editing tasks with 40 repeated no-progress reads" {
+    provide { Native } {
+        let editOpts = Settings { coding: Coding { own: true, read: true, write: true, edit: true, bash: true } }
+        let planOpts = Settings { planning: true, coding: effective_coding(editOpts.coding, .Plan) }
+        let inspectOpts = Settings { inspecting: true, coding: effective_coding(editOpts.coding, .Inspect) }
+        let gate = Verification {}
+        let sameCall = Call { name: "read", args: r#"{"path":"a.txt"}"# }
+
+        // 40 consecutive reads of the same target on an editing task produce one cue.
+        let d = Diagnosis {}
+        for _ in 0..39 {
+            diagnosis_tool_result(mut d, sameCall, "same body", false, editOpts, gate)
+            assert d.pendingNote.is_empty()
+        }
+        diagnosis_tool_result(mut d, sameCall, "same body", false, editOpts, gate)
+        assert d.pendingNote.contains("40 consecutive reads")
+        assert d.pendingNote.len() <= DIAG_NOTE_BYTES
+        d.pendingNote = ""
+        diagnosis_tool_result(mut d, sameCall, "same body", false, editOpts, gate)
+        assert d.pendingNote.is_empty()
+
+        // Suppressed for Plan and Inspect/read-only.
+        let p = Diagnosis {}
+        let ro = Diagnosis {}
+        for _ in 0..45 {
+            diagnosis_tool_result(mut p, sameCall, "same body", false, planOpts, gate)
+            diagnosis_tool_result(mut ro, sameCall, "same body", false, inspectOpts, gate)
+        }
+        assert p.pendingNote.is_empty() && ro.pendingNote.is_empty()
+
+        // Suppressed for 60 distinct files (diverse exploration).
+        let diverse = Diagnosis {}
+        for n in 0..60u64 {
+            let c = Call { name: "read", args: "{\"path\":\"file-$n.txt\"}" }
+            diagnosis_tool_result(mut diverse, c, "body-$n", false, editOpts, gate)
+        }
+        assert diverse.pendingNote.is_empty()
+
+        // New evidence resets the read streak.
+        let fresh = Diagnosis {}
+        for _ in 0..39 {
+            diagnosis_tool_result(mut fresh, sameCall, "same body", false, editOpts, gate)
+        }
+        diagnosis_tool_result(mut fresh, sameCall, "changed body", false, editOpts, gate)
+        assert fresh.pendingNote.is_empty() && fresh.readStreak == 1 && fresh.repeatedReads == 0
+    }
+}
+
+test "live diagnosis advisory is visible only to active machine participants" {
+    provide { Native, HostControl, std.sys.Host, std.sys.Threads.Denied } {
+        let db = fresh("Owner", "/work", 1)
+        let id = new_place(mut db, OWNER, Action { op: "create", id: 2, kind: "session", name: "Diag" }, 2)?
+        let viewer: u64 = 10
+        let helper: u64 = 11
+        let machine: u64 = 12
+        db.people.push(Person { id: viewer, name: "Viewer", work: false })
+        db.people.push(Person { id: helper, name: "Helper", work: false })
+        db.people.push(Person { id: machine, name: "Machine", work: true })
+        let i = locate(db, id)?
+        db.grants.push(Grant { place: id, subject: viewer, role: VIEW })
+        db.grants.push(Grant { place: id, subject: helper, role: PARTICIPATE })
+        db.grants.push(Grant { place: id, subject: machine, role: PARTICIPATE })
+        db.places[i].running = true
+        let rt = Runtime { db, jobs: Vec.new_linear<Job>(), cfg: Config { dir: "/site", folder: "/work" } }
+        defer close_runtime(move rt)
+        let model = Model { name: "fixture", id: "fixture", api: "", url: "" }
+        let diag = Diagnosis { reason: "Two revised fixes failed the same check — asked for one new observation." }
+        rt.jobs.push_linear(Job { id, who: OWNER, model, started: 1, diagnosis: diag, children: Vec.new_linear<std.sys.IoChild>() })
+
+        let ownerSnap = snapshot(rt, OWNER, id)?
+        let machineSnap = snapshot(rt, machine, id)?
+        let viewerSnap = snapshot(rt, viewer, id)?
+        let helperSnap = snapshot(rt, helper, id)?
+        assert ownerSnap.live.advisory.contains("Two revised fixes")
+        assert machineSnap.live.advisory == ownerSnap.live.advisory
+        assert viewerSnap.live.advisory.is_empty()
+        assert helperSnap.live.advisory.is_empty()
+
+        // Archived session hides advisory even for Owner.
+        rt.db.places[i].archived = true
+        let archivedSnap = snapshot(rt, OWNER, id)?
+        assert archivedSnap.live.advisory.is_empty()
+    }
+}

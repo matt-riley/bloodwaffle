@@ -1,0 +1,286 @@
+namespace bloodwaffle
+
+const DIAG_HISTORY_LIMIT: u64 = 8
+const DIAG_NOTE_BYTES: u64 = 320
+const DIAG_READ_THRESHOLD: u64 = 40
+
+// Short-lived per-task diagnosis state kept only in Job. Never persist to Site,
+// alter provider-signed history, or rewrite recorded tool output.
+struct DiagEntry {
+    commandKey: str = ""
+    callKey: str = ""
+    revision: str = ""
+    stable: bool = false
+    timedOut: bool = false
+}
+
+struct ReadMark {
+    target: str = ""
+    result: str = ""
+}
+
+struct ShellOutcome {
+    commandKey: str = ""
+    callKey: str = ""
+    revision: str = ""
+    recognised: bool = false
+    failed: bool = false
+    timedOut: bool = false
+    changedFiles: bool = false
+    partial: bool = false
+}
+
+struct Diagnosis {
+    records: Vec<DiagEntry> = []
+    advisedChecks: Vec<str> = []
+    advisedCalls: Vec<str> = []
+    reads: Vec<ReadMark> = []
+    readStreak: u64 = 0
+    repeatedReads: u64 = 0
+    readAdvised: bool = false
+    pendingNote: str = ""
+    reason: str = ""
+    advisoryKey: str = ""
+}
+
+fn diag_call_key(call: Call) -> str needs { Native } {
+    fingerprint("${call.name}\u{0}${inspect_arguments(call.args).text}")
+}
+
+fn diag_command_key(command: str) -> str needs { Native } {
+    let scope = ""
+    let text = command.trim()
+    if text.starts_with("cd ") {
+        if (try std.text.split_once(text, "&&")) is .Ok(parts) {
+            let dir = parts.before[3..].trim()
+            if simple_path(dir) && !dir.is_empty() {
+                scope = check_directory(dir)
+                text = parts.after.trim()
+            }
+        }
+    }
+    let norm = std.text.join(std.text.split_whitespace(text), " ")
+    fingerprint("$scope\u{0}$norm")
+}
+
+fn diag_revision(gate: Verification) -> str needs { Native } {
+    if gate.edits.is_empty() { return "" }
+    let parts: Vec<str> = []
+    for entry in gate.edits {
+        parts.push("${q(entry.path)}:${q(entry.current)}")
+    }
+    parts.sort()
+    fingerprint(std.text.join(parts, "\n"))
+}
+
+fn diag_push_record(mut d: Diagnosis, move entry: DiagEntry) {
+    if d.records.len() >= DIAG_HISTORY_LIMIT {
+        if (try d.records.remove(0)) is .Ok(_) {}
+    }
+    d.records.push(move entry)
+}
+
+fn diag_push_key(mut list: Vec<str>, key: str) {
+    if key.is_empty() || list.contains(key) { return }
+    if list.len() >= DIAG_HISTORY_LIMIT {
+        if (try list.remove(0)) is .Ok(_) {}
+    }
+    list.push(key.clone())
+}
+
+fn diag_set_advisory(mut d: Diagnosis, note: str, reason: str, key: str) {
+    d.pendingNote = clip(note, DIAG_NOTE_BYTES)
+    d.reason = clip(reason, 200)
+    d.advisoryKey = key.clone()
+}
+
+fn diag_reset_reads(mut d: Diagnosis) {
+    d.reads.clear()
+    d.readStreak = 0
+    d.repeatedReads = 0
+    d.readAdvised = false
+}
+
+fn diagnosis_drop_uncertain(mut d: Diagnosis) {
+    diag_reset_reads(mut d)
+    d.records.retain { r => r.stable }
+}
+
+fn diag_is_read_tool(name: str) -> bool {
+    match name {
+        "read" | "code_search" | "repo_map" | "file_outline" | "find_definition" | "find_references" => true
+        _ => false
+    }
+}
+
+fn diag_distinct_revisions(records: Vec<DiagEntry>, commandKey: str) -> u64 {
+    let seen: Vec<str> = []
+    for r in records {
+        if !r.stable || r.commandKey != commandKey || r.revision.is_empty() { continue }
+        if !seen.contains(r.revision) { seen.push(r.revision.clone()) }
+    }
+    seen.len()
+}
+
+fn diag_identical_failures(records: Vec<DiagEntry>, callKey: str, revision: str) -> u64 {
+    let count: u64 = 0
+    for r in records {
+        if r.stable && r.callKey == callKey && r.revision == revision { count += 1 }
+    }
+    count
+}
+
+fn diag_any_timeout(records: Vec<DiagEntry>, commandKey: str, callKey: str, revision: str, byCommand: bool) -> bool {
+    for r in records {
+        if !r.stable || !r.timedOut { continue }
+        if byCommand {
+            if r.commandKey == commandKey && !r.revision.is_empty() { return true }
+        } else if r.callKey == callKey && r.revision == revision { return true }
+    }
+    false
+}
+
+fn diagnosis_after_shell(mut d: Diagnosis, outcome: ShellOutcome) {
+    diag_reset_reads(mut d)
+    if outcome.changedFiles || outcome.partial {
+        return
+    }
+    if !outcome.failed {
+        if outcome.recognised && !outcome.commandKey.is_empty() {
+            let ck = outcome.commandKey.clone()
+            d.records.retain { r => r.commandKey != ck }
+            d.advisedChecks.retain { k => k != ck }
+            if d.advisoryKey == ck {
+                d.pendingNote = ""
+                d.reason = ""
+                d.advisoryKey = ""
+            }
+        }
+        if !outcome.callKey.is_empty() {
+            let key = outcome.callKey.clone()
+            d.records.retain { r => r.callKey != key }
+            d.advisedCalls.retain { k => k != key }
+            if d.advisoryKey == key {
+                d.pendingNote = ""
+                d.reason = ""
+                d.advisoryKey = ""
+            }
+        }
+        return
+    }
+    let commandKey = if outcome.recognised { outcome.commandKey.clone() } else { "" }
+    diag_push_record(mut d, DiagEntry {
+        commandKey: commandKey.clone(),
+        callKey: outcome.callKey.clone(),
+        revision: outcome.revision.clone(),
+        stable: true,
+        timedOut: outcome.timedOut,
+    })
+    if outcome.recognised && !commandKey.is_empty() && !outcome.revision.is_empty() {
+        let revisions = diag_distinct_revisions(d.records, commandKey)
+        if revisions >= 2 && !d.advisedChecks.contains(commandKey) {
+            diag_push_key(mut d.advisedChecks, commandKey)
+            let timed = outcome.timedOut || diag_any_timeout(d.records, commandKey, outcome.callKey, outcome.revision, true)
+            let note = if timed {
+                "Diagnosis note: Two attempted fixes hit the host timeout on the same check. State the measured outcome, the assumption it challenges, and one discriminating observation or narrower check before another change."
+            } else {
+                "Diagnosis note: Two attempted fixes failed the same check. State the measured outcome, the assumption it challenges, and one discriminating observation before another change."
+            }
+            let reason = if timed {
+                "Two revised fixes hit the host timeout — asked for a narrower check or new observation."
+            } else {
+                "Two revised fixes failed the same check — asked for one new observation."
+            }
+            diag_set_advisory(mut d, note, reason, commandKey)
+            return
+        }
+    }
+    if !outcome.callKey.is_empty() {
+        let repeats = diag_identical_failures(d.records, outcome.callKey, outcome.revision)
+        if repeats >= 3 && !d.advisedCalls.contains(outcome.callKey) {
+            diag_push_key(mut d.advisedCalls, outcome.callKey)
+            let timed = outcome.timedOut || diag_any_timeout(d.records, commandKey, outcome.callKey, outcome.revision, false)
+            let note = if timed {
+                "Diagnosis note: The same call hit the host timeout three times without changes. State the measured outcome, the assumption it challenges, and try one discriminating observation or narrower check."
+            } else {
+                "Diagnosis note: The same call failed three times without changes. State the measured outcome, the assumption it challenges, and one discriminating observation before repeating it."
+            }
+            let reason = if timed {
+                "Same call hit the host timeout three times without changes — asked for a narrower check or new observation."
+            } else {
+                "Same call failed three times without changes — asked for one new observation."
+            }
+            diag_set_advisory(mut d, note, reason, outcome.callKey)
+        }
+    }
+}
+
+fn diagnosis_tool_result(mut d: Diagnosis, call: Call, safeOutput: str, failed: bool, opts: Settings, gate: Verification) needs { Native } {
+    let callKey = diag_call_key(call)
+    let revision = diag_revision(gate)
+    if !diag_is_read_tool(call.name) {
+        diag_reset_reads(mut d)
+    }
+    if !failed {
+        d.records.retain { r => r.callKey != callKey }
+        d.advisedCalls.retain { k => k != callKey }
+        if d.advisoryKey == callKey {
+            d.pendingNote = ""
+            d.reason = ""
+            d.advisoryKey = ""
+        }
+        let editing = !opts.planning && !opts.inspecting && (opts.coding.write || opts.coding.edit)
+        if editing && diag_is_read_tool(call.name) {
+            let resultHash = fingerprint(safeOutput)
+            let matched = false
+            let changed = false
+            for mark in mut d.reads {
+                if mark.target == callKey {
+                    matched = true
+                    if mark.result != resultHash {
+                        mark.result = resultHash.clone()
+                        changed = true
+                    }
+                    break
+                }
+            }
+            if changed {
+                d.readStreak = 1
+                d.repeatedReads = 0
+                d.readAdvised = false
+                return
+            }
+            if matched {
+                d.readStreak += 1
+                d.repeatedReads += 1
+                if d.readStreak >= DIAG_READ_THRESHOLD && d.repeatedReads * 2 >= d.readStreak && !d.readAdvised {
+                    d.readAdvised = true
+                    let note = "Diagnosis note: 40 consecutive reads repeated targets with no new result. State what you know, the missing fact, and one discriminating observation or next step."
+                    let reason = "40 repeated reads with no new result — asked for one discriminating observation."
+                    diag_set_advisory(mut d, note, reason, "read-loop")
+                }
+            } else {
+                if d.reads.len() >= DIAG_HISTORY_LIMIT {
+                    if (try d.reads.remove(0)) is .Ok(_) {}
+                }
+                d.reads.push(ReadMark { target: callKey, result: resultHash })
+                d.readStreak += 1
+            }
+        }
+        return
+    }
+    diag_push_record(mut d, DiagEntry {
+        commandKey: "",
+        callKey: callKey.clone(),
+        revision: revision.clone(),
+        stable: true,
+        timedOut: false,
+    })
+    let repeats = diag_identical_failures(d.records, callKey, revision)
+    if repeats >= 3 && !d.advisedCalls.contains(callKey) {
+        diag_push_key(mut d.advisedCalls, callKey)
+        let note = "Diagnosis note: The same call failed three times without changes. State the measured outcome, the assumption it challenges, and one discriminating observation before repeating it."
+        let reason = "Same call failed three times without changes — asked for one new observation."
+        diag_set_advisory(mut d, note, reason, callKey)
+    }
+}
