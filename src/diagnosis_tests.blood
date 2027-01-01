@@ -22,8 +22,7 @@ test "diagnosis triggers once on two distinct post-edit revisions and resets on 
         assert !d.reason.is_empty()
 
         // Clear delivered note; third distinct revised failure in the same streak emits no second note.
-        d.pendingNote = ""
-        d.reason = ""
+        diagnosis_consume_advisory(mut d)
         diagnosis_after_shell(mut d, ShellOutcome { commandKey: cmd.clone(), callKey: call.clone(), revision: rev3.clone(), recognised: true, failed: true })
         assert d.pendingNote.is_empty() && d.reason.is_empty()
 
@@ -57,7 +56,7 @@ test "diagnosis distinguishes unchanged reruns, scopes, changed inputs, timeouts
         assert rerun.pendingNote.contains("three times without changes")
         assert !rerun.pendingNote.contains("Two attempted fixes")
         assert rerun.pendingNote.len() <= DIAG_NOTE_BYTES
-        rerun.pendingNote = ""
+        diagnosis_consume_advisory(mut rerun)
         diagnosis_after_shell(mut rerun, ShellOutcome { commandKey: rootCmd.clone(), callKey: "same", revision: "r1", recognised: true, failed: true })
         assert rerun.pendingNote.is_empty()
 
@@ -130,7 +129,7 @@ test "diagnosis read loop cue fires only on editing tasks with 40 repeated no-pr
         diagnosis_tool_result(mut d, sameCall, "same body", false, editOpts, gate)
         assert d.pendingNote.contains("40 consecutive reads")
         assert d.pendingNote.len() <= DIAG_NOTE_BYTES
-        d.pendingNote = ""
+        diagnosis_consume_advisory(mut d)
         diagnosis_tool_result(mut d, sameCall, "same body", false, editOpts, gate)
         assert d.pendingNote.is_empty()
 
@@ -158,6 +157,78 @@ test "diagnosis read loop cue fires only on editing tasks with 40 repeated no-pr
         }
         diagnosis_tool_result(mut fresh, sameCall, "changed body", false, editOpts, gate)
         assert fresh.pendingNote.is_empty() && fresh.readStreak == 1 && fresh.repeatedReads == 0
+
+        // Twenty distinct files each immediately repeated (40 total reads) reset on each new target.
+        let paired = Diagnosis {}
+        for n in 0..20u64 {
+            let c = Call { name: "read", args: "{\"path\":\"pair-$n.txt\"}" }
+            diagnosis_tool_result(mut paired, c, "body-$n", false, editOpts, gate)
+            diagnosis_tool_result(mut paired, c, "body-$n", false, editOpts, gate)
+            assert paired.pendingNote.is_empty()
+        }
+        assert paired.readStreak == 2 && paired.repeatedReads == 1
+
+        // Alternating between two already-seen targets with unchanged results still triggers at 40.
+        let pingpong = Diagnosis {}
+        let callA = Call { name: "read", args: r#"{"path":"a.txt"}"# }
+        let callB = Call { name: "read", args: r#"{"path":"b.txt"}"# }
+        diagnosis_tool_result(mut pingpong, callA, "body-a", false, editOpts, gate)
+        diagnosis_tool_result(mut pingpong, callB, "body-b", false, editOpts, gate)
+        for step in 0..38u64 {
+            let c = if step % 2 == 0 { callA } else { callB }
+            let body = if step % 2 == 0 { "body-a" } else { "body-b" }
+            diagnosis_tool_result(mut pingpong, c, body, false, editOpts, gate)
+            assert pingpong.pendingNote.is_empty()
+        }
+        diagnosis_tool_result(mut pingpong, callA, "body-a", false, editOpts, gate)
+        assert pingpong.pendingNote.contains("40 consecutive reads")
+        diagnosis_consume_advisory(mut pingpong)
+        assert pingpong.readAdvised
+    }
+}
+
+test "diagnosis preserves pending advisory in a tool batch and marks advised only on delivery" {
+    provide { Native } {
+        let editOpts = Settings { coding: Coding { own: true, read: true, write: true, edit: true, bash: true } }
+        let gate = Verification {}
+        let cmd = diag_command_key("npm test")
+        let badRead = Call { name: "read", args: r#"{"path":"missing.txt"}"# }
+
+        // Check advisory followed by three failed reads in the same batch:
+        // check note stays pending, and failed read is NOT prematurely marked advised.
+        let d = Diagnosis {}
+        diagnosis_after_shell(mut d, ShellOutcome { commandKey: cmd.clone(), callKey: "chk", revision: "r1", recognised: true, failed: true })
+        diagnosis_after_shell(mut d, ShellOutcome { commandKey: cmd.clone(), callKey: "chk", revision: "r2", recognised: true, failed: true })
+        assert d.pendingNote.contains("Two attempted fixes")
+        assert d.advisedChecks.is_empty()
+        for _ in 0..3 {
+            diagnosis_tool_result(mut d, badRead, "missing", true, editOpts, gate)
+        }
+        assert d.pendingNote.contains("Two attempted fixes")
+        assert d.advisedCalls.is_empty()
+
+        // Delivering the check note marks the check advised; a subsequent check failure is suppressed,
+        // while the next failed read still advises because its key was never marked advised.
+        diagnosis_consume_advisory(mut d)
+        assert d.advisedChecks.contains(cmd)
+        diagnosis_after_shell(mut d, ShellOutcome { commandKey: cmd.clone(), callKey: "chk", revision: "r3", recognised: true, failed: true })
+        assert d.pendingNote.is_empty()
+        diagnosis_tool_result(mut d, badRead, "missing", true, editOpts, gate)
+        assert d.pendingNote.contains("three times without changes")
+
+        // Reverse order: three failed reads first, then two revised check failures in the same batch.
+        let rev = Diagnosis {}
+        for _ in 0..3 {
+            diagnosis_tool_result(mut rev, badRead, "missing", true, editOpts, gate)
+        }
+        assert rev.pendingNote.contains("three times without changes")
+        diagnosis_after_shell(mut rev, ShellOutcome { commandKey: cmd.clone(), callKey: "chk", revision: "r1", recognised: true, failed: true })
+        diagnosis_after_shell(mut rev, ShellOutcome { commandKey: cmd.clone(), callKey: "chk", revision: "r2", recognised: true, failed: true })
+        assert rev.pendingNote.contains("three times without changes")
+        assert rev.advisedChecks.is_empty()
+        diagnosis_consume_advisory(mut rev)
+        diagnosis_after_shell(mut rev, ShellOutcome { commandKey: cmd.clone(), callKey: "chk", revision: "r3", recognised: true, failed: true })
+        assert rev.pendingNote.contains("Two attempted fixes")
     }
 }
 
@@ -247,8 +318,7 @@ test "diagnosis scopes check revisions, clears reverted passes, and breaks uncha
         assert o3.recognised && o3.revision != o1.revision
         diagnosis_after_shell(mut d, o3)
         assert d.pendingNote.contains("Two attempted fixes")
-        d.pendingNote = ""
-        d.reason = ""
+        diagnosis_consume_advisory(mut d)
 
         // Revert both files so gate.edits is empty; passing bash -n a.sh still clears advisedChecks.
         std.sys.Fs.write_atomic("$root/a.sh", "echo ok\n")?
