@@ -1,0 +1,433 @@
+[226] tool send_message call: {"target":"/root","message":"REDACTED"}
+
+[227] tool exec call: await eval(load("poll"))(21852,{yield_time_ms:1000,max_output_tokens:500});await eval(load("sh"))("nl -ba tests/VimOperators.swift | sed -n '35,88p'")
+
+[228] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+{"chunk_id":"f0ca81","wall_time_seconds":0.000017083,"exit_code":133,"original_token_count":23,"output":"main/VimOperators.swift:60: Precondition failed: Separate Vim edits shared an undo group\n"}
+    35	            edit("one.two three", "d2iw", "two three")
+    36	            edit("one.two three", "d2iW", "three")
+    37	            edit("one.two three four", "2daW", "four")
+    38	            edit("  one", "daw", "  ", at: 3)
+    39	            edit("one two" + eol + "three four", "2d2iw", " four")
+    40	            edit("foo   bar", "v2iwd", "bar")
+    41	            edit("one two" + eol + "final", "daw", "one" + eol + "final", at: 5)
+    42	            edit("first" + eol + "second" + eol + "third", "2dG", "third")
+    43	            edit("abc" + eol + "def" + eol + "ghi", "2D", "a" + eol + "ghi", at: 1)
+    44	            edit("abc" + eol + "def" + eol + "ghi", "2Yp", ["abc", "abc", "def", "def", "ghi"].joined(separator: eol))
+    45	            edit("abc", "yl2p", "aaabc")
+    46	            edit("one two three", "v2lrX", "oXXXtwo three", at: 1)
+    47	            edit("one two three", "v2hrX", "onXXXwo three", at: 4)
+    48	            edit("one two three", "vwiwd", " three")
+    49	            edit("a🧇e\u{301}z", "vlrλ", "aλλz", at: 1)
+    50	            edit("a🧇e\u{301}z", "v2lr🧇", "🧇🧇🧇z")
+    51	            edit("abc" + eol + "def", "vjrx", "axx" + eol + "xxf", at: 1)
+    52	            edit("abc" + eol + "def" + eol + "keep", "VjrX", "XXX" + eol + "XXX" + eol + "keep")
+    53	            let visual = buffer("one two three", at: 4)
+    54	            play(visual, "v2hrX")
+    55	            precondition(visual.selectedRange() == NSRang<truncated omitted_approx_tokens="25" /> precondition(repeatUndo.string == "c")
+    59	            repeatUndo.handle("u")
+    60	            precondition(repeatUndo.string == "bc", "Separate Vim edits shared an undo group")
+    61	            repeatUndo.handle("u")
+    62	            precondition(repeatUndo.string == "abc")
+    63	            repeatUndo.handle("redo")
+    64	            precondition(repeatUndo.string == "bc")
+    65	            let changeWord = buffer("one two")
+    66	            play(changeWord, "ciw")
+    67	            try await Task.sleep(for: .milliseconds(5))
+    68	            changeWord.insertText("🧇", replacementRange: changeWord.selectedRange())
+    69	            changeWord.handle("esc")
+    70	            precondition(changeWord.string == "🧇 two")
+    71	            changeWord.handle("u")
+    72	            precondition(changeWord.string == "one two", "Change and replacement must undo together")
+    73	            changeWord.handle("redo")
+    74	            precondition(changeWord.string == "🧇 two")
+    75	
+    76	            let source = "Café  " + eol + "  🧇"
+    77	            let deletion = buffer(source)
+    78	            play(deletion, "dw")
+    79	            precondition(deletion.string == eol + "  🧇", "dw swallowed the line break")
+    80	            deletion.handle("u")
+    81	            precondition(deletion.string == source)
+    82	            let yank = buffer(source)
+    83	            play(yank, "ywP")
+    84	            precondition(yank.string == "Café  " + source)
+    85	            let blank = buffer(eol + "  🧇")
+    86	            play(blank, "dw")
+    87	            precondition(blank.string == "  🧇" && blank.selectedRange().location == 2)
+    88	            let spaces = buffer("  " + eol + "  last")
+
+[229] tool exec call: await eval(load("patch"))(String.raw`*** Update File: tests/VimOperators.swift
+@@
+         func play(_ view: WorkspaceTextView, _ keys: String) {
+             for key in keys { view.handle(String(key)) }
+         }
++
++        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 360),
++                              styleMask: [.titled], backing: .buffered, defer: false)
++        let title = NSTextField(frame: NSRect(x: 0, y: 320, width: 800, height: 28))
++        window.contentView?.addSubview(title)
++        let first = EditorTextView.Coordinator(), second = EditorTextView.Coordinator()
++        let (left, draft) = EditorTextView.makeBuffer(text: "draft", path: nil, editable: true, delegate: first)
++        let (right, file) = EditorTextView.makeBuffer(text: "file", path: "Notes", editable: true, delegate: second)
++        for (x, scroll) in [(0.0, left), (400.0, right)] {
++            scroll.frame = NSRect(x: x, y: 0, width: 400, height: 320)
++            window.contentView?.addSubview(scroll)
++        }
++        precondition(window.makeFirstResponder(title))
++        guard let field = window.firstResponder as? NSTextView else { preconditionFailure("Missing title editor") }
++        precondition(draft.undoManager !== file.undoManager && field.undoManager !== draft.undoManager,
++                     "Document body, title and split panes must have independent undo managers")
++        for view in [draft, file] {
++            precondition(window.makeFirstResponder(view))
++            view.setVim(true, focus: false)
++            view.handle("x")
++        }
++        precondition(draft.string == "raft" && file.string == "ile")
++        precondition(window.makeFirstResponder(title))
++        field.allowsUndo = true
++        field.insertText("Title", replacementRange: NSRange(location: 0, length: 0))
++        field.breakUndoCoalescing()
++        precondition(field.string == "Title")
++        field.undoManager?.undo()
++        precondition(field.string.isEmpty && draft.string == "raft" && file.string == "ile")
++        precondition(window.makeFirstResponder(draft))
++        precondition(window.firstResponder?.tryToPerform(Selector(("undo:")), with: nil) == true)
++        precondition(draft.string == "draft" && file.string == "ile")
++        precondition(window.makeFirstResponder(file))
++        file.handle("u")
++        precondition(file.string == "file" && draft.string == "draft" && !window.isVisible)`)
+await eval(load('vimTest'))()
+
+[230] tool exec result: Script completed
+Wall time 2.5 seconds
+Output:
+
+{}
+{"chunk_id":"e49ef3","wall_time_seconds":0.301092917,"session_id":97304,"original_token_count":0,"output":""}
+
+[231] tool exec call: await eval(load("poll"))(97304,{yield_time_ms:1000,max_output_tokens:500})
+
+[232] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+{"chunk_id":"b54dfa","wall_time_seconds":0.000013666,"exit_code":133,"original_token_count":31,"output":"main/VimOperators.swift:32: Precondition failed: Document body, title and split panes must have independent undo managers\n"}
+
+[233] tool exec call: await eval(load("patch"))(String.raw`*** Update File: mac/Swift/Views/EditorTextView.swift
+@@
+-    var tabUndo: UndoManager?
+-    override var undoManager: UndoManager? { tabUndo ?? super.undoManager }
++    // Every buffer owns its history, including a new document sharing a
++    // window with an editable title. Never consume a window-level undo.
++    let tabUndo = UndoManager()
++    override var undoManager: UndoManager? { tabUndo }
+*** Update File: mac/Swift/Views/ProjectEditorHost.swift
+@@
+-        view.tabUndo = UndoManager()
+@@
+-        view.tabUndo?.removeAllActions()
++        view.tabUndo.removeAllActions()
+@@
+-        manager?.disableUndoRegistration()
++        manager.disableUndoRegistration()
+@@
+-        manager?.enableUndoRegistration()
+-        manager?.registerUndo(withTarget: view) { _ in MainActor.assumeIsolated { undo() } }
+-        manager?.setActionName("Apply Merge")
++        manager.enableUndoRegistration()
++        manager.registerUndo(withTarget: view) { _ in MainActor.assumeIsolated { undo() } }
++        manager.setActionName("Apply Merge")
+*** Update File: tests/VimOperators.swift
+@@
+-            view.tabUndo = UndoManager()
+*** Update File: tests/EditorNavigation.swift
+@@
+-        view.tabUndo = UndoManager()
+@@
+-        view.tabUndo?.removeAllActions()
++        view.tabUndo.removeAllActions()`)
+await eval(load("vimTest"))()
+
+[234] tool exec result: Script completed
+Wall time 2.8 seconds
+Output:
+
+{}
+{"chunk_id":"dd6346","wall_time_seconds":0.303310334,"session_id":90116,"original_token_count":0,"output":""}
+
+[235] tool exec call: await eval(load("poll"))(90116,{yield_time_ms:1000,max_output_tokens:500});await eval(load('sh'))("nl -ba tests/VimOperators.swift|head -62")
+
+[236] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+{"chunk_id":"9846e0","wall_time_seconds":0.000005667,"exit_code":133,"original_token_count":23,"output":"main/VimOperators.swift:94: Precondition failed: Separate Vim edits shared an undo group\n"}
+     1	import AppKit
+     2	
+     3	extension NativeIntegration {
+     4	    static func verifyVimOperators() async throws {
+     5	        func buffer(_ source: String, at caret: Int = 0) -> WorkspaceTextView {
+     6	            let view = WorkspaceTextView(frame: NSRect(x: 0, y: 0, width: 540, height: 260))
+     7	            view.isRichText = false
+     8	            view.allowsUndo = true
+     9	            view.string = source
+    10	            view.setSelectedRange(NSRange(location: caret, length: 0))
+    11	            view.setVim(true, focus: false)
+    12	            return view
+    13	        }
+    14	        func play(_ view: WorkspaceTextView, _ keys: String) {
+    15	            for key in keys { view.handle(String(key)) }
+    16	        }
+    17	
+    18	        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 360),
+    19	                              styleMask: [.titled], backing: .buffered, defer: false)
+    20	        let title = NSTextField(frame: NSRect(x: 0, y: 320, width: 800, height: 28))
+    21	        window.contentView?.addSubview(title)
+    22	        let first = EditorTextView.Coordinator(), second = EditorTextView.Coordinator()
+    23	        let (left, draft) = EditorTextView.makeBuffer(text: "draft", path: nil, editable: true, delegate: first)
+    24	        let (right, file) = EditorTextView.makeBuffer(text: "file", path: "Notes", editable: true, delegate: second)
+    25	        for (x, scroll) in [(0.0, left), (400.0, right)] {
+    26	            scroll.frame = NSRect(x: x, y: 0, width: 400, <truncated omitted_approx_tokens="123" />  34	            precondition(window.makeFirstResponder(view))
+    35	            view.setVim(true, focus: false)
+    36	            view.handle("x")
+    37	        }
+    38	        precondition(draft.string == "raft" && file.string == "ile")
+    39	        precondition(window.makeFirstResponder(title))
+    40	        field.allowsUndo = true
+    41	        field.insertText("Title", replacementRange: NSRange(location: 0, length: 0))
+    42	        field.breakUndoCoalescing()
+    43	        precondition(field.string == "Title")
+    44	        field.undoManager?.undo()
+    45	        precondition(field.string.isEmpty && draft.string == "raft" && file.string == "ile")
+    46	        precondition(window.makeFirstResponder(draft))
+    47	        precondition(window.firstResponder?.tryToPerform(Selector(("undo:")), with: nil) == true)
+    48	        precondition(draft.string == "draft" && file.string == "ile")
+    49	        precondition(window.makeFirstResponder(file))
+    50	        file.handle("u")
+    51	        precondition(file.string == "file" && draft.string == "draft" && !window.isVisible)
+    52	
+    53	        for eol in ["\n", "\r\n"] {
+    54	            func edit(_ text: String, _ keys: String, _ expected: String, at caret: Int = 0, line: UInt = #line) {
+    55	                let view = buffer(text, at: caret)
+    56	                play(view, keys)
+    57	                precondition(view.string.utf16.elementsEqual(expected.utf16),
+    58	                             "Vim fixture \(line) \(keys) returned \(view.string.debugDescription)")
+    59	                if text == expected { precondition(view.undoManager?.canUndo == false); return }
+    60	                view.handle("u")
+    61	                precondition(view.string.utf16.elementsEqual(text.utf16), "Vim fixture \(line) undo")
+    62	            }
+
+[237] tool exec call: await eval(load("patch"))(String.raw`*** Update File: mac/Swift/Views/EditorTextView.swift
+@@
+     func applyJump(_ jump: SourceJump, focus: Bool = true) {
+         guard NSMaxRange(jump.range) <= (string as NSString).length else { return }
++        finishVimEdit()
+         reset()
+@@
+     let tabUndo = UndoManager()
+     override var undoManager: UndoManager? { tabUndo }
++
++    // A command can span several key events (ciw, typing, Escape), while
++    // two commands in the same event still need independent undo steps.
++    private var groupingEdit = false
++
++    private func beginVimEdit() {
++        guard !groupingEdit, !tabUndo.isUndoing, !tabUndo.isRedoing, tabUndo.groupsByEvent else { return }
++        breakUndoCoalescing()
++        if tabUndo.groupingLevel == 1 { tabUndo.endUndoGrouping() }
++        guard tabUndo.groupingLevel == 0 else { return }
++        tabUndo.groupsByEvent = false
++        tabUndo.beginUndoGrouping()
++        groupingEdit = true
++    }
++
++    func finishVimEdit() {
++        guard groupingEdit else { return }
++        breakUndoCoalescing()
++        groupingEdit = false
++        if tabUndo.groupingLevel > 0 { tabUndo.endUndoGrouping() }
++        tabUndo.groupsByEvent = true
++    }
++
++    override func resignFirstResponder() -> Bool {
++        guard super.resignFirstResponder() else { return false }
++        finishVimEdit()
++        return true
++    }
+@@
+     private func replay(redoing: Bool) {
+         guard isEditable, let undoManager else { return }
++        finishVimEdit()
+@@
+     func setVim(_ enabled: Bool, focus: Bool) {
++        finishVimEdit()
+         vim = enabled
+@@
+     override func mouseDown(with event: NSEvent) {
+         if vim {
++            finishVimEdit()
+@@
+     private func replace(_ range: NSRange, with text: String, cursor: Int) {
++        beginVimEdit()
++        defer { if mode != .insert { finishVimEdit() } }
+         breakUndoCoalescing()
+@@
+         if key == "esc" {
++            finishVimEdit()
+             breakUndoCoalescing()
+@@
+             case "i", "I", "a", "A", "o", "O":
+                 guard op.isEmpty, !visual else { return }
++                beginVimEdit()
+                 mode = .insert
+*** Update File: mac/Swift/Views/ProjectEditorHost.swift
+@@
+     func reload(_ text: String, selection: NSRange) {
+         let clip = scroll.contentView
+         let y = clip.bounds.minY
++        view.finishVimEdit()
+         view.breakUndoCoalescing()
+@@
+     func merge(_ text: String, selection: NSRange, undo: @escaping @MainActor () -> Void) {
++        view.finishVimEdit()
+         view.breakUndoCoalescing()`)
+await eval(load("vimTest"))()
+
+[238] tool exec result: Script completed
+Wall time 3.4 seconds
+Output:
+
+{}
+{"chunk_id":"543608","wall_time_seconds":0.3032995,"session_id":67890,"original_token_count":0,"output":""}
+
+[239] tool exec call: await eval(load("poll"))(67890,{yield_time_ms:1000,max_output_tokens:500});await eval(load("sh"))("git diff --stat; git diff --check; cat tests/VimOperators.swift|tail -48")
+
+[240] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+{"chunk_id":"88e67a","wall_time_seconds":0.00000525,"exit_code":0,"original_token_count":6,"output":"Vim operators passed\n"}
+ mac/Swift/Views/EditorTextView.swift    | 157 ++++++++++++++++++++++++++------
+ mac/Swift/Views/ProjectEditorHost.swift |  13 +--
+ tests/EditorNavigation.swift            |   3 +-
+ tests/NativeIntegration.swift           |   2 +-
+ tests/VimOperators.swift                |  94 ++++++++++++++++++-
+ 5 files changed, 229 insertions(+), 40 deletions(-)
+
+            for (motion, offset) in [("dk", 0), ("dj", 6 + eol.utf16.count)] {
+                let view = buffer(source)
+                play(view, "yw")
+                view.setSelectedRange(NSRange(location: offset, length: 0))
+                play(view, motion)
+                precondition(view.string == source && view.selectedRange().location == offset)
+                precondition(view.undoManager?.canUndo == false)
+                play(view, "P")
+                precondition(view.string == (source as NSString).replacingCharacters(
+                    in: NSRange(location: offset, length: 0), with: "Café  "))
+            }
+            for key in ["esc", "\u{1B}", "\u{7F}", "\u{0}", "\u{F700}", "redo"] {
+                let view = buffer(source)
+                view.handle("r")
+                view.handle(key)
+                precondition(view.string == source && view.selectedRange().location == 0)
+                precondition(view.undoManager?.canUndo == false)
+            }
+            let replace = buffer(source)
+            play(replace, "2r\r")
+            precondition(replace.string == eol + "fé  " + eol + "  🧇", "got \(replace.string.debugDescription), expected \(eol.debugDescription)")
+            precondition(replace.selectedRange().location == eol.utf16.count)
+            replace.handle("u")
+            precondition(replace.string == source)
+            let tab = buffer(source)
+            play(tab, "r\t")
+            precondition(tab.string == "\tafé  " + eol + "  🧇")
+            let paste = buffer(source)
+            play(paste, "yyp")
+            precondition(paste.string == "Café  " + eol + source)
+            paste.handle("u")
+            precondition(paste.string == source)
+            let end = buffer(source)
+            play(end, "G0yyp")
+            precondition(end.string == source + eol + "  🧇")
+            let change = buffer(source)
+            play(change, "cc")
+            precondition(change.string == eol + "  🧇")
+            let open = buffer(source)
+            play(open, "o")
+            precondition(open.string == "Café  " + eol + eol + "  🧇")
+            open.handle("esc")
+            open.handle("u")
+            precondition(open.string == source)
+        }
+    }
+}
+
+[241] tool exec call: await eval(load("patch"))(String.raw`*** Update File: tests/VimOperators.swift
+@@
+         precondition(window.makeFirstResponder(file))
+         file.handle("u")
+         precondition(file.string == "file" && draft.string == "draft" && !window.isVisible)
++        play(file, "0ciw")
++        file.insertText("changed", replacementRange: file.selectedRange())
++        precondition(window.makeFirstResponder(draft))
++        precondition(file.tabUndo.groupingLevel == 0 && file.tabUndo.groupsByEvent)
++        draft.handle("u")
++        precondition(file.string == "changed" && draft.string == "draft")
++        precondition(window.makeFirstResponder(file))
++        file.handle("esc")
++        file.handle("u")
++        precondition(file.string == "file")
+@@
+             repeatUndo.handle("redo")
+             precondition(repeatUndo.string == "bc")
++            repeatUndo.handle("i")
++            repeatUndo.handle("esc")
++            repeatUndo.handle("u")
++            precondition(repeatUndo.string == "abc", "Empty insertion should not add an undo step")
++            play(repeatUndo, "xx2u")
++            precondition(repeatUndo.string == "abc", "Counted undo should replay both edits")
+             let changeWord = buffer("one two")
+             play(changeWord, "ciw")
+-            try await Task.sleep(for: .milliseconds(5))
++            await Task.yield()
++            precondition(changeWord.tabUndo.groupingLevel == 1 && !changeWord.tabUndo.groupsByEvent)`)
+await eval(load("vimTest"))()
+
+>>> TRANSCRIPT END
+
+Reviewed Codex session id: 01a2c3dc-ee1c-7b33-9e26-4f3e861794c3
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "mkdir -p build/swift-cache\ncat > build/NativeVim.swift <<'SWIFT'\nimport AppKit\n@main @MainActor\nstruct NativeIntegration {\n    static func main() async throws {\n        _ = NSApplication.shared\n        try await verifyVimOperators()\n        print(\"Vim operators passed\")\n    }\n}\nSWIFT\nxcrun swiftc -swift-version 6 -module-cache-path build/swift-cache -parse-as-library mac/Swift/Models/{SourceSyntax,ProjectNavigation}.swift mac/Swift/Views/EditorTextView.swift tests/VimOperators.swift build/NativeVim.swift -o build/native-vim && HOME=\"$PWD/build\" ./build/native-vim"
+  ],
+  "cwd": "/private/tmp/bw66.PVOkSk/macvim",
+  "environment_id": "local",
+  "justification": "May I compile and run the focused Vim and undo isolation tests using hidden AppKit controls in the disposable native test account?",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
