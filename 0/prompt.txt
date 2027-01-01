@@ -1,0 +1,93 @@
+[73] tool send_message call: {"target":"/root/nav02","message":"REDACTED"}
+
+[74] tool exec call: await eval(load("poll"))()
+await eval(load("cmd"))(['git diff --check','git diff -- mac/Swift/Stores/WorkspaceStore.swift mac/Swift/App/Application.swift','rg -n "class WorkspaceWindow|showRequests|store\\.detailsVisible|store\\.showFiles|workspaceChanged" mac/Swift/Stores/WorkspaceStore.swift'])
+
+[75] tool exec result: Script completed
+Wall time 5.1 seconds
+Output:
+
+{"chunk_id":"b2d2ea","wall_time_seconds":5.001403959,"session_id":98102,"original_token_count":0,"output":""}
+diff --git i/mac/Swift/App/Application.swift w/mac/Swift/App/Application.swift
+index 38c7a4f..d205f16 100644
+--- i/mac/Swift/App/Application.swift
++++ w/mac/Swift/App/Application.swift
+@@ -28,6 +28,7 @@ public func waffleWindow(_ bytes: UnsafePointer<UInt8>?, _ count: UInt, _ smoke:
+ @MainActor
+ private final class WorkspaceWindow: NSWindow {
+     weak var store: WorkspaceStore?
++    var workspaceToolbar: WorkspaceToolbar?
+ 
+     override func swipe(with event: NSEvent) {
+         guard isKeyWindow, attachedSheet == nil, NSApp.modalWindow == nil, let store,
+@@ -193,10 +194,11 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
+         let window = WorkspaceWindow(contentRect: NSRect(x: 0, y: 0, width: 1190, height: 780),
+                               styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                               backing: .buffered, defer: false)
+-        window.title = endpoint === api ? "Bloodwaffle" : "Bloodwaffle · " + endpoint.origin
+         window.isReleasedWhenClosed = false
+         window.delegate = self
+         window.store = store
++        store.window = window
++        window.workspaceToolbar = WorkspaceToolbar(window: window, store: store)
+         window.contentView = NSHostingView(rootView: WorkspaceView(store: store))
+         window.minSize = NSSize(width: 810, height: 520)
+         window.center()
+@@ -252,6 +254,10 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
+         saveLayout()
+     }
+ 
++    func windowDidResize(_ notification: Notification) {
++        (notification.object as? WorkspaceWindow)?.workspaceToolbar?.resize()
++    }
++
+     func windowDidCh<truncated omitted_approx_tokens="642" />vate func visit(_ target: WorkspaceHistory.Location, direction: WorkspaceHistory.Direction) {
+         guard !expired, !closed, !gitBusy else { return }
+         error = nil
++        showFiles = false
++        projectSearch = nil
+         closeTerminal()
+         pendingLayout = nil
+         restoring = false
+@@ -464,6 +481,12 @@ final class WorkspaceStore {
+                     showSearch = false
+                 }
+                 instance = server
++                if !next.canReview || snapshot?.folder.pathBytes != next.folder.pathBytes {
++                    showFiles = false
++                    projectSearch = nil
++                    showChanges = false
++                }
++                if let parent = newSessionParent, next.place(parent.id)?.canWrite != true { newSessionParent = nil }
+                 snapshot = next
+                 if !api.localOwner && (!next.canReview || fileEditor?.active.base.folder.pathBytes != next.folder.pathBytes) {
+                     fileEditor = nil
+@@ -676,6 +699,12 @@ final class WorkspaceStore {
+         pendingDrafts.removeAll()
+         pendingLayout = nil
+         submitted.removeAll()
++        showRequests = false
++        shareItem = nil
++        newSessionParent = nil
++        projectSearch = nil
++        showChanges = false
++        showFiles = false
+         error = nil
+         restoreNotice = nil
+     }
+
+36:    var showRequests = false
+65:            workspaceChanged?()
+68:    @ObservationIgnored var workspaceChanged: (() -> Void)?
+169:        workspaceChanged?()
+270:        workspaceChanged?()
+280:            workspaceChanged?()
+389:                workspaceChanged?()
+397:        if moved { workspaceChanged?() }
+688:        showRequests = false
+702:        showRequests = false
+1220:                guard checklistContext == context, canNavigate, !showRequests, !showSearch, offline == nil, visible(),
+
+[76] tool exec call: await eval(load("poll"))()
+
+[77] tool exec result: aborted before dispatch
