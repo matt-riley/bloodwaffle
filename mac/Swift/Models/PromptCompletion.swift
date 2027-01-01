@@ -48,9 +48,13 @@ package struct PromptQuery: Equatable {
     package let source, instance, marker, term: String
     package let item, who, role: UInt64
     package let range: NSRange
+    // The caret ends a token that opens the draft, as a typed command does.
+    package let leadingToken: Bool
     package let visit, draft: UUID
     private let connection: ObjectIdentifier
     private let folder, textBytes: Data
+    // Trust and other project settings update the project itself.
+    private let settings: UInt64
     private let documents: [Document]
 
     @MainActor package init?(_ store: WorkspaceStore, cursor: NSRange) {
@@ -68,6 +72,9 @@ package struct PromptQuery: Equatable {
         source = text
         instance = store.instance
         folder = Data(state.folder.utf8)
+        var space = state.place(state.selected)
+        while let place = space, !place.isSpace { space = state.place(place.parent) }
+        settings = space?.updated ?? 0
         textBytes = Data(text.utf8)
         item = state.selected
         who = state.who
@@ -83,6 +90,8 @@ package struct PromptQuery: Equatable {
                   filter.isEmpty || row.name.localizedCaseInsensitiveContains(filter) else { return nil }
             return Document(id: row.id, version: row.version, role: row.role, name: Data(row.name.utf8))
         } : []
+        leadingToken = token.startIndex == text.startIndex &&
+            (caret == text.endIndex || text[caret].isWhitespace)
         range = NSRange(token.startIndex..<caret, in: text)
     }
 
@@ -95,6 +104,46 @@ package struct PromptSuggestion: Decodable, Equatable {
     package let name, kind, description: String
     package var document: UInt64?
     package var path, version: String?
+    // Servers before the description budget omit both fields.
+    package var source: String?
+    package var capped: Bool?
+
+    package var detail: String {
+        if document != nil { return description }
+        let origin = source == nil || source == "project" ? "Project" : source!
+        return description.isEmpty ? origin : origin + " · " + description
+    }
+
+    fileprivate func matches(_ other: PromptSuggestion) -> Bool {
+        name == other.name && kind == other.kind && path == other.path && version == other.version
+    }
+}
+
+package enum CommandSpelling {
+    private static let commands: Set = ["plan", "inspect"]
+    // A lone first path segment looks like a command. Never correct common roots.
+    private static let roots: Set = ["applications", "bin", "boot", "dev", "etc", "home", "lib", "library", "media",
+        "mnt", "opt", "private", "proc", "root", "run", "sbin", "srv", "sys", "system", "tmp", "users", "usr", "var",
+        "volumes"]
+
+    // One insertion, deletion, substitution or adjacent swap, ignoring case.
+    static func near(_ first: String, _ second: String) -> Bool {
+        let a = Array(first.lowercased().utf8), b = Array(second.lowercased().utf8)
+        guard abs(a.count - b.count) <= 1 else { return false }
+        var i = 0
+        while i < a.count, i < b.count, a[i] == b[i] { i += 1 }
+        let left = a.dropFirst(i), right = b.dropFirst(i)
+        return left.dropFirst().elementsEqual(right.dropFirst()) || left.elementsEqual(right.dropFirst()) ||
+            left.dropFirst().elementsEqual(right) ||
+            (left.count > 1 && right.count > 1 && a[i] == b[i + 1] && a[i + 1] == b[i] &&
+                left.dropFirst(2).elementsEqual(right.dropFirst(2)))
+    }
+
+    package static func hints(marker: String, term: String, names: [String]) -> [String] {
+        guard term.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9_.\-]{2,119}/) != nil,
+              marker != "/" || !commands.contains(term) && !roots.contains(term.lowercased()) else { return [] }
+        return Array(names.filter { near(term, $0) }.prefix(3))
+    }
 }
 
 @MainActor @Observable
@@ -104,6 +153,9 @@ package final class PromptSuggestions {
     package private(set) var query: PromptQuery?
     private var generation = UUID()
     package private(set) var choosing = false
+    package private(set) var capped = false
+    // Spelling hints start unselected, so Return and Tab keep their meaning.
+    package private(set) var guessing = false
 
     package func cancel() {
         query = nil
@@ -111,6 +163,8 @@ package final class PromptSuggestions {
         choosing = false
         items = []
         index = 0
+        capped = false
+        guessing = false
     }
 
     package func update(_ input: PromptQuery?, store: WorkspaceStore) async {
@@ -129,9 +183,17 @@ package final class PromptSuggestions {
                 }
                 choices = docs + choices
             }
-            items = Array(choices.filter {
+            items = choices.filter {
                 input.term.isEmpty || $0.name.localizedCaseInsensitiveContains(input.term)
-            }.prefix(12))
+            }
+            capped = commands.contains { $0.capped == true }
+            if items.isEmpty && input.leadingToken {
+                let named = choices.filter { $0.document == nil }
+                let near = CommandSpelling.hints(marker: input.marker, term: input.term, names: named.map(\.name))
+                items = named.filter { near.contains($0.name) }
+                guessing = !items.isEmpty
+                if guessing { index = -1 }
+            }
             query = input
         } catch ClientError.expired { store.refresh() }
         catch { /* Ordinary text and plan commands stay editable when offline. */ }
@@ -143,14 +205,16 @@ package final class PromptSuggestions {
         switch key {
         case 125: return move(1)
         case 126: return move(-1)
-        case 36, 76, 48: if !choosing { selected(index) }; return true
+        case 36, 76, 48:
+            guard index >= 0 else { return false }
+            if !choosing { selected(index) }; return true
         default: return false
         }
     }
 
     package func move(_ step: Int) -> Bool {
         guard !items.isEmpty else { return false }
-        index = (index + step + items.count) % items.count
+        index = index < 0 ? (step > 0 ? 0 : items.count - 1) : (index + step + items.count) % items.count
         return true
     }
 
@@ -171,7 +235,7 @@ package final class PromptSuggestions {
             // the selected source, including its body, just before insertion.
             let latest = try await store.api.suggestions(id: query.item)
             guard !Task.isCancelled, session == generation else { throw CancellationError() }
-            guard query.current(store), latest.contains(item) else {
+            guard query.current(store), latest.contains(where: item.matches) else {
                 throw ClientError.rejected("The available suggestions changed. Choose again.")
             }
         }

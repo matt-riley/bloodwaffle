@@ -65,9 +65,15 @@ struct Composer: View {
             }
             if !draft.attachments.isEmpty { attachments(draft) }
             if let query, suggestions.query == query {
-                if suggestions.items.isEmpty {
-                    Text("No matching suggestions").font(textSize.metadata).foregroundStyle(Reading.secondary)
-                } else { choices }
+                if suggestions.items.isEmpty || suggestions.guessing {
+                    Text(suggestions.guessing ? "No matching suggestions. Did you mean?" : "No matching suggestions")
+                        .font(textSize.metadata).foregroundStyle(Reading.secondary)
+                }
+                if !suggestions.items.isEmpty { choices }
+                if suggestions.capped {
+                    Text("First 100 project entries. Others are not listed.")
+                        .font(textSize.metadata).foregroundStyle(Reading.secondary)
+                }
             }
             if store.messages?.enabled == true && !draft.text.isEmpty && ConversationCopy(draft) == nil {
                 Label("This draft stays in memory because it contains a sign-in link or exceeds 64 KiB.",
@@ -364,7 +370,7 @@ struct Composer: View {
                         Button { pick(i) } label: {
                             HStack {
                                 Text(verbatim: item.name).bold()
-                                Text(verbatim: item.description).foregroundStyle(Reading.secondary).lineLimit(1)
+                                Text(verbatim: item.detail).foregroundStyle(Reading.secondary).lineLimit(1)
                                 Spacer()
                                 Text(item.kind.capitalized).font(textSize.metadata)
                             }
@@ -372,7 +378,7 @@ struct Composer: View {
                             .background(i == suggestions.index ? Reading.subtle : Color.clear,
                                         in: RoundedRectangle(cornerRadius: 6))
                         }
-                        .buttonStyle(.plain).id(i)
+                        .buttonStyle(.plain).id(i).help(item.path ?? "")
                         .accessibilityAddTraits(i == suggestions.index ? .isSelected : [])
                     }
                 }
