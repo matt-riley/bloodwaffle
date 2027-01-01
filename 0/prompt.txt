@@ -1,0 +1,197 @@
+[17] assistant: The integrated polling branch has finished its test runs. I’m checking the results and preparing the native fault tests for both Linux architectures.
+
+[18] tool exec call: text([load("dir"),load("dir101"),load("dir105"),load('issue105')?.title]);text([load("bash"),load("poll"),load("integration")]);await Promise.all([96287,77431,31560,80975].map(s=>eval(load('poll'))(s,{max_output_tokens:460,yield_time_ms:500})))
+
+[19] tool exec result: Script failed
+Wall time 0.0 seconds
+Output:
+
+["/private/tmp/bw66.PVOkSk/native-io","/private/tmp/bw66.PVOkSk/polling","/private/tmp/bw66.PVOkSk/native-io","Extend native fault tests and check the C boundary under sanitizers"]
+["async(cmd,params={})=>{let v=await tools.exec_command({cmd,workdir:load(\"dir\"),...params});text(v.session_id?v:v.output)}","async(id,params={})=>{let v=await tools.write_stdin({session_id:id,chars:\"\",...params});text(v.session_id?v:[v.exit_code,v.output])}","async(cmd,params={})=>eval(load('bash'))('set -o pipefail; ('+cmd+') 2>&1 | tail -65',{sandbox_permissions:'require_escalated',justification:'Can I run the Bloodwaffle integration suite using isolated servers, projects and local loopback providers blocked by the sandbox?',yield_time_ms:500,max_output_tokens:1000,...params})"]
+Script error:
+write_stdin failed: Unknown process id 80975
+
+[20] tool exec call: await Promise.all([96287,77431,31560].map(s=>eval(load('poll'))(s,{max_output_tokens:460,yield_time_ms:500}).catch(e=>text(String(e)))));text(load("issue105").body);text(load("issue106").body);text([load("check"),load("git"),load("patch"),load("write")]);store("dir",load("dir101"));await eval(load("bash"))("git status --short; ls -lt build | head -15; cat package.json | head -65");await eval(load("check"))('blood check && blood lint && blood test && blood test --release && npm run format:check',{yield_time_ms:500})
+
+[21] tool exec result: Script completed
+Wall time 0.7 seconds
+Output:
+
+write_stdin failed: Unknown process id 31560
+write_stdin failed: Unknown process id 77431
+write_stdin failed: Unknown process id 96287
+[Review tracker](https://github.com/matt-riley/bloodwaffle/issues/66) · **P2** · Effort **S** · `G39` `G40` `Q10` `Q11`
+
+The native harness covers short writes, locking and proxy selection. Additional I/O failures, transport limits and resource lifetimes need deterministic checks.
+
+## Scope
+
+Add an instrumented Linux harness lane and focused C fixtures. Bound allocation growth at the intended buffer ceiling, document burst versus total limits and move curl startup earlier if the supported build lacks thread-safe global initialisation.
+
+**Boundary and regression risk** — Retain normal non-instrumented release tests. No transport rewrite or unmeasured change to connection sharing.
+
+**Dependencies** — #71
+
+## Acceptance and verification
+
+- [ ] Existing and new native cases run cleanly with address and undefined-behaviour sanitizers. Failed setup and cancellation release owned resources.
+- [ ] Both the buffer and cumulative reply caps are exercised with fragmented data.
+- [ ] Run native and real-server fixtures for read faults, links, group handling, lock errors, local transport policy, redirects, Retry-After and size boundaries. Confirm supported Mac and Linux builds still link.
+
+## Source at 5d204d7
+
+- [src/host.c:78-119](https://github.com/matt-riley/bloodwaffle/blob/5d204d73e00189eae75249f25e06cd8226cccf36/src/host.c#L78-L119)
+- [src/transport.c:26-38](https://github.com/matt-riley/bloodwaffle/blob/5d204d73e00189eae75249f25e06cd8226cccf36/src/transport.c#L26-L38)
+- [src/transport.c:75-86](https://github.com/matt-riley/bloodwaffle/blob/5d204d73e00189eae75249f25e06cd8226cccf36/src/transport.c#L75-L86)
+- [src/t<truncated omitted_approx_tokens="711" />sync input=>text(await tools.apply_patch('*** Begin Patch\\n'+input.trim().replace(/\\*\\*\\* (Update|Add|Delete) File: /g,(_,s)=>'*** '+s+' File: '+load('dir')+'/')+'\\n*** End Patch'))","async (file,body)=>eval(load('bash'))(\"cat > \"+file+\" <<'PROGRAM'\\n\"+body.trim()+\"\\nPROGRAM\")"]
+?? node_modules
+total 57888
+-rwxr-xr-x@  1 mattriley  wheel  6518016 Dec 29 23:24 native-integration
+drwxr-xr-x@ 12 mattriley  wheel      384 Dec 29 23:23 ghostty
+-rwxr-xr-x@  1 mattriley  wheel  6413232 Dec 29 23:22 baseline-native
+-rw-r--r--@  1 mattriley  wheel     1193 Dec 29 23:22 offline-baseline.mjs
+drwxr-xr-x@  3 mattriley  wheel       96 Dec 29 23:22 old
+-rw-r--r--@  1 mattriley  wheel     1133 Dec 29 23:17 baseline-build.mjs
+-rw-r--r--@  1 mattriley  wheel       65 Dec 29 23:17 baseline-no-visibility.swift
+-rwxr-xr-x@  1 mattriley  wheel  6375232 Dec 29 23:15 native-before-polling
+-rwxr-xr-x@  1 mattriley  wheel  5161976 Dec 29 23:15 before-polling
+-rwxr-xr-x@  1 mattriley  wheel  5145427 Dec 29 23:06 before
+{
+  "name": "bloodwaffle-web",
+  "private": true,
+  "description": "Locally served terminal assets and integration tests for Bloodwaffle",
+  "scripts": {
+    "assets": "node scripts/assets.mjs",
+    "build": "node scripts/build.mjs",
+    "build:mac": "sh scripts/mac.sh --build-cli",
+    "test:browser": "node --test tests/browser.mjs",
+    "format:check": "prettier --check 'web/*.{js,css,html}' 'scripts/*.mjs' 'tests/*.mjs' package.json",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0"
+  },
+  "devDependencies": {
+    "@actions/expressions": "0.3.62",
+    "playwright": "1.63.0",
+    "prettier": "3.10.3",
+    "yaml": "2.9.1"
+  }
+}
+
+{"chunk_id":"37d4f2","wall_time_seconds":0.503200958,"session_id":26281,"original_token_count":0,"output":""}
+
+[22] tool exec call: await eval(load('bash'))("head -42 tests/native.mjs; rg -n '^test\\(' tests/browser.mjs | head -55; sed -n '1,40p' tests/ci-server.mjs; git log -4 --oneline");text(load('bin'));text(load('blood'))
+
+[23] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+import test from "node:test";
+import { sampleWidget } from "../web/widgets.js";
+import assert from "node:assert/strict";
+import { execFile, execFileSync } from "node:child_process";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { once } from "node:events";
+import { join } from "node:path";
+import { setup, repository } from "./fixture.mjs";
+
+// Deliberately lose replies *after* the real server commits input. Never
+// log the forwarded bearer token or any prompt or shell data.
+async function unreliableLink(t, base) {
+  const dropped = new Map(),
+    recovered = new Set();
+  const wire = new Map();
+  const idle = { foreground: [], hidden: [] },
+    echo = [];
+  let disconnected,
+    offlineReads = 0;
+  let phase, phaseStart, echoStart, echoIndex, drainRetry;
+  let appended = false,
+    documentDelta = false,
+    recoveredDocument = false,
+    checklist,
+    raced = false,
+    conflict = false;
+  const proxy = createServer(async (req, res) => {
+    try {
+      let raw = "";
+      for await (const part of req) raw += part;
+      const body = JSON.parse(raw);
+      if (body.op === "state") {
+        if (body.name === "disconnected") disconnected = body.id;
+        else if (body.name === "reconnected") disconnected = null;
+        else if (disconnected && body.id === disconnected) {
+          offlineReads++;
+          res.writeHead(503, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ error: "Connection unavailable" }));
+        }
+      }
+      if (body.op === "term") {
+90:test("a streaming turn leaves another client's document intact without repeated rendering", async (t) => {
+185:test("owner and mobile guest collaborate through the browser", async (t) => {
+396:test(<truncated omitted_approx_tokens="1100" />their own devices", async (t) => {
+2850:test("membership changes preserve keyboard focus, scroll and pending group text and lock other controls", async (t) => {
+2914:test("effective inherited admin access remains visible beside a direct None", async (t) => {
+2931:test("a remote archive preserves authorised edits until restore", async (t) => {
+2947:test("sign out asks before losing work and forced expiry purges it", async (t) => {
+2965:test("losing access elsewhere preserves this draft, widget and document attachment", async (t) => {
+3079:test("a new session reviews the provider, level and folder before an in-flight settings change", async (t) => {
+3133:test("an inherited model change requires fresh review and empty overrides remain explicit", async (t) => {
+3190:test("saved options refresh the composer without overwriting explicit changes", async (t) => {
+3223:test("document markdown retains ordered starts, task state and image descriptions without active content", async (t) => {
+import { describe } from "node:test";
+
+// Node's --test-concurrency limits files, not cases inside one file.
+// Each setup() uses a separate workspace, server, model and loopback ports.
+// Keep the serial entry point for local debugging and older release tags.
+describe("server integration", { concurrency: 4 }, async () => {
+  await import("./server.test.mjs");
+});
+8d569a3 Merge commit '587ddf7' into perf/client-polling
+49bf6e5 Merge commit 'a809e09' into perf/client-polling
+a97230f perf: reduce background polling while draining terminal output
+a809e09 Merge operations while retaining usage accounting and retry checks
+
+/Users/mattriley/.local/share/mise/installs/github-anomalyco-blood/0.0.23
+async(cmd,params={})=>eval(load("bash"))("export PATH=/Users/mattriley/.local/share/mise/installs/github-anomalyco-blood/0.0.23:$PATH; "+cmd,{yield_time_ms:500,...params})
+
+[24] tool exec call: await eval(load('bash'))("rg -n 'native-integration|swiftc|GHOSTTY|process.env' tests/native.mjs tests/browser.mjs | head -32; ls -l bloodwaffle");await eval(load('integration'))('node --test tests/ci-server.mjs tests/sampling.test.mjs >build/integration-polling.log 2>&1 || { tail -45 build/integration-polling.log; exit 1; }; tail -8 build/integration-polling.log');await eval(load('integration'))('node --test --test-name-pattern="streaming|hidden tab|terminal retries|provider form|model picker|offline sign|cold navigation|losing access" tests/browser.mjs >build/chromium-polling.log 2>&1 || { tail -35 build/chromium-polling.log; exit 1; }; tail -22 build/chromium-polling.log')
+
+>>> TRANSCRIPT END
+
+Reviewed Codex session id: 01a2c3dc-d637-7f70-ad86-66f100a3efc7
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "set -o pipefail; (node --test tests/ci-server.mjs tests/sampling.test.mjs >build/integration-polling.log 2>&1 || { tail -45 build/integration-polling.log; exit 1; }; tail -8 build/integration-polling.log) 2>&1 | tail -65"
+  ],
+  "cwd": "/private/tmp/bw66.PVOkSk/polling",
+  "environment_id": "local",
+  "justification": "Can I run the Bloodwaffle integration suite using isolated servers, projects and local loopback providers blocked by the sandbox?",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
