@@ -1,0 +1,162 @@
+[208] tool exec call: await Promise.all([105,106].map(async n=>{let res=await tools.mcp__codex_apps__github_fetch_issue({repository_full_name:"matt-riley/bloodwaffle",issue_number:n});let issue=res.structuredContent?.issue??res.structuredContent;store("issue"+n,issue);text([n,issue?.title,issue?.body?.slice(0,1050)])}));await eval(load('bash'))("git log -3 --oneline a15ba95; sed -n '181,233p' mac/Swift/Services/WorkspaceAPI.swift; rg -n 'test |shell_alive' src/terminal.blood | head -15; rg -n 'op: .term|.term.|retry' tests/browser.mjs | head -22")
+
+[209] tool exec result: Script completed
+Wall time 0.8 seconds
+Output:
+
+[106,"Verify terminal teardown and report hard input errors without replaying bytes","[Review tracker](https://github.com/matt-riley/bloodwaffle/issues/66) · **P2** · Effort **M** · `G44` `G45` `G48`\n\nInput failure is not differentiated from temporary backpressure at the Blood layer. Cleanup of jobs after early leader exit needs macOS-specific verification.\n\n## Scope\n\nHandle hard write failures explicitly, retain pending input only for retryable conditions and check the inherited signal and descriptor set. Establish leader-exit behaviour with owned disposable PTYs before changing cleanup.\n\n**Boundary and regression risk** — Never signal an unverified process group. Keep session ownership checks, controlled reaping and the existing serial protocol.\n\n**Dependencies** — Independent. Can start in parallel with the other workstreams.\n\n## Acceptance and verification\n\n- [ ] An unrecoverable input failure ends or clearly fails the exchange without duplicate delivery. Normal backpressure preserves the exact byte stream.\n- [ ] Demonstrate cleanup for owned background jobs when the leader exits early. A deliberately detached sess"]
+[105,"Extend native fault tests and check the C boundary under sanitizers","[Review tracker](https://github.com/matt-riley/bloodwaffle/issues/66) · **P2** · Effort **S** · `G39` `G40` `Q10` `Q11`\n\nThe native harness covers short writes, locking and proxy selection. Additional I/O failures, transport limits and resource lifetimes need deterministic checks.\n\n## Scope\n\nAdd an instrumented Linux harness lane and focused C fixtures. Bound allocation growth at the intended buffer ceiling, document burst versus total limits and move curl startup earlier if the supported build lacks thread-safe global initialisation.\n\n**Boundary and r<truncated omitted_approx_tokens="745" />   }
+        }
+        try Task.checkCancellation()
+        return data
+    }
+
+    private func reviewPage(_ command: Command) async throws -> RepositoryReview {
+        let data = try await projectResult(command)
+        return try JSONDecoder().decode(RepositoryReview.self, from: data)
+    }
+
+22:fn shell_alive(db: Site, t: Shell, now: u64, uptime: u64) -> bool {
+39:        if !shell_alive(rt.db, t, now, rt.uptime) { rt.reapers.pending.push(ClosingShell { pid: t.pid, fd: t.fd }) }
+41:    rt.shells.retain { t => shell_alive(rt.db, t, now, rt.uptime) }
+91:        if !shell_alive(rt.db, rt.shells[i], now, rt.uptime) { fail missing() }
+305:    await a.locator(".xterm-screen").waitFor();
+309:    await snap(a, "terminal");
+951:test("terminal retries a lost acknowledgement in the same shell exactly once", async (t) => {
+963:      if (body.op === "term-open") opens++;
+964:      if (body.op === "term") exchanges++;
+965:      if (body.op === "term" && body.text.includes("\r")) {
+969:          allowApiFailure(page, "term");
+981:    await page.locator(".xterm-screen").waitFor();
+986:    assert(seen, "The browser must retry the unacknowledged packet");
+998:        response.request().postDataJSON().op === "term" &&
+2120:test("a stale invitation login can retry in place with a name", async (t) => {
+2895:test("hiding a terminal keeps its shell through Escape, a file attachment and navigation until explicitly ended", async (t) => {
+2902:      ["term-open", "term-close"].includes(r.postDataJSON().op)
+2907:  await page.locator(".xterm-screen").waitFor();
+2914:  await page.locator(".xterm-screen").waitFor();
+2920:  await page.locator(".xterm-screen").waitFor();
+2926:  await page.locator(".xterm-screen").waitFor();
+2927:  assert.deepEqual(actions, ["term-open"]);
+2941:  await click(page, "End terminal");
+2943:  assert.deepEqual(actions, ["term-open", "term-close"]);
+
+[210] tool exec call: await eval(load('poll'))(30981,{max_output_tokens:500,yield_time_ms:500});await eval(load('bash'))("git diff --stat; rg -n 'app.hidden|state\\?\\.selected === target|function purgeRevoked' web/app.js | head -19; sed -n '1,55p' src/terminal.blood")
+
+[211] tool exec result: Script completed
+Wall time 5.1 seconds
+Output:
+
+{"chunk_id":"6a8c66","wall_time_seconds":5.001117125,"session_id":30981,"original_token_count":0,"output":""}
+ mac/Swift/Models/Workspace.swift      | 38 ++++++++++++--
+ mac/Swift/Services/WorkspaceAPI.swift | 17 ++++--
+ src/server.blood                      | 14 +++--
+ src/views.blood                       | 33 ++++++++++--
+ tests/NativeIntegration.swift         |  1 +
+ tests/browser.mjs                     | 97 ++++++++++++++++++++++++++++++++++-
+ tests/native.mjs                      | 12 +++++
+ tests/server.test.mjs                 | 78 +++++++++++++++++++++++++++-
+ web/app.js                            | 27 +++++++++-
+ 9 files changed, 297 insertions(+), 20 deletions(-)
+479:  app.hidden = true;
+585:function purgeRevoked(next) {
+690:      cursor: state?.selected === target ? state.cursor : "",
+803:    app.hidden = false;
+815:    if (app.hidden) login(e.message);
+850:  if (state && !app.hidden && !document.hidden)
+3790:  if (navigation || !state || app.hidden || e.defaultPrevented || e.isComposing)
+namespace bloodwaffle
+
+// PTY ownership stays on the server. Each tab gets an opaque, user-bound handle.
+// Recheck both the place role and machine access on every read and write.
+struct Shell {
+    key: str
+    who: u64
+    login: u64
+    id: u64
+    pid: i32
+    fd: i32
+    last: u64
+    cols: u64 = 80
+    rows: u64 = 24
+    pending: Vec<u8> = []
+    reply: Output = Output {}
+}
+
+@derive(std.Json)
+struct Output { token: str = "", data: str = "", ended: bool = false, serial: u64 = 0 }
+
+fn shell_alive(db: Site, t: Shell, now: u64, uptime: u64) -> bool {
+    if uptime >= t.last + 1200000 || !can_run(db, t.who, t.id) { return false }
+    has_login(db, t.who, t.login, now)
+}
+
+@derive(Copy)
+struct ClosingShell { pid: i32, fd: i32 }
+
+struct Reapers {
+    pending: Vec<ClosingShell> = []
+    workers: Vec<std.sys.Thread<i32>> = Vec.new_linear<std.sys.Thread<i32>>()
+}
+
+// Invalidate the handle immediately. Each worker exclusively owns one PTY
+// and child PID. Pending plus active shells share the same 16-slot bound.
+fn close_shells(mut rt: Runtime, now: u64) {
+    for t in rt.shells {
+        if !shell_alive(rt.db, t, now, rt.uptime) { rt.reapers.pending.push(ClosingShell { pid: t.pid, fd: t.fd }) }
+    }
+    rt.shells.retain { t => shell_alive(rt.db, t, now, rt.uptime) }
+}
+
+fn collect_reapers(mut pool: Reapers) needs { Native, std.sys.Threads } {
+    let n = pool.workers.len()
+    while n > 0 {
+        n -= 1
+        if !std.sys.Thread.is_finished(pool.workers.view_linear()[n]) { continue }
+        if (try pool.workers.swap_remove(n)) is .Ok(worker) { let _ = std.sys.Thread.join(move worker) }
+    }
+    while !pool.pending.is_empty() {
+        let task = pool.pending[0]
+        let result = std.sys.Thread.spawn(task, { move item =>
+            Native.term_close(item.pid, item.fd)
+            item.pid
+
+[212] assistant: The browser’s document reuse tests now cover the original client format, new native requests, sidebar changes, presence, empty replacements and revocation. I’m running the wider suites and checking that background terminals still drain output without extending the shell’s idle deadline.
+
+[213] tool exec call: await eval(load('integration'))("node --test tests/ci-server.mjs tests/sampling.test.mjs"); await eval(load("check"))('blood test && blood test --release',{yield_time_ms:500});await eval(load("bash"))("./node_modules/.bin/prettier --write tests/native.mjs && npm run format:check | tail -3",{yield_time_ms:500});text([load('issue105').body.slice(1020),load('issue106').body.slice(1020)])
+
+>>> TRANSCRIPT DELTA END
+
+Reviewed Codex session id: 01a2c3dc-d637-7f70-ad86-66f100a3efc7
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following next action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "set -o pipefail; (node --test tests/ci-server.mjs tests/sampling.test.mjs) 2>&1 | tail -65"
+  ],
+  "cwd": "/private/tmp/bw66.PVOkSk/polling",
+  "environment_id": "local",
+  "justification": "Can I run the Bloodwaffle integration suite using isolated servers, projects and local loopback providers blocked by the sandbox?",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
