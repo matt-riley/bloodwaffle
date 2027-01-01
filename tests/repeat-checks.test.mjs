@@ -181,7 +181,14 @@ test("a legacy client only receives one-shot approval", async (t) => {
   await f.call("abort", { id });
 });
 
-for (const op of ["revoke_repeat", "follow_up", "coding", "abort", "restart"]) {
+for (const op of [
+  "revoke_repeat",
+  "follow_up",
+  "coding",
+  "checks",
+  "abort",
+  "restart",
+]) {
   test("live repeat authority ends on " + op, async (t) => {
     const f = await fixture(t, [check, check], true);
     const run = await begin(f);
@@ -196,6 +203,8 @@ for (const op of ["revoke_repeat", "follow_up", "coding", "abort", "restart"]) {
       await f.start();
     } else if (op === "coding") {
       await f.call("coding", { id: 2, coding: { own: true, confirm: true } });
+    } else if (op === "checks") {
+      await f.call("checks", { id: 2, checks: [{ command }] });
     } else if (op === "follow_up") {
       await f.call(op, { id: run.id, token: run.token, text: "More input" });
     } else {
@@ -252,10 +261,31 @@ test("owner eligibility accepts only an exact direct local test on a trusted roo
     },
     400,
   );
-  await f.call("checks", { id: 2, checks: [{ command }] });
+  await f.call("defaults", { id: 2, folder: f.folder, flag: false });
+  await f.api(
+    f.token,
+    { op: "checks", id: 2, checks: [{ command, repeatable: true }] },
+    400,
+  );
+  await f.call("defaults", { id: 2, folder: f.folder, flag: true });
+  assert.equal((await f.call("share", { id: 2 })).checks[0].repeatable, false);
   const { id, dialog } = await begin(f);
   assert.equal(dialog.repeatCheck, "");
   await f.call("abort", { id });
+});
+
+test("a tighter run limit stops the granted batch before another check", async (t) => {
+  const f = await fixture(t, [check, check], true);
+  const { id, approval } = await begin(f);
+  await f.api(f.token, { ...approval, kind: "repeat" });
+  await until(async () => (await f.starts()).length === 1);
+  await f.call("run-limits", { id, limits: { requests: 1 } });
+  await writeFile(join(f.folder, "../release"), "");
+  const state = await f.done(id);
+  assert.match(state.usage.run.reason, /1-request limit/);
+  assert.equal(state.live.repeatGrant, null);
+  assert.equal(f.requests.length, 1);
+  assert.deepEqual(await f.starts(), ["first"]);
 });
 
 test("loss of machine rights discards a running result and ends all repeats", async (t) => {
@@ -473,7 +503,7 @@ test("a refusal ends the grant before even a matching request can start", async 
 });
 
 for (const [label, commandBody, continues] of [
-  ["timeout", "sleep 3", false],
+  ["timeout", "sleep 12", false],
   ["signal", "kill -TERM $$", false],
   ["test failure", "exit 1", true],
 ]) {
@@ -483,7 +513,7 @@ for (const [label, commandBody, continues] of [
       (continues ? " keeps" : " revokes") +
       " the remaining allowance",
     async (t) => {
-      const short = { name: "bash", args: { command, timeout: 1 } };
+      const short = { name: "bash", args: { command, timeout: label === "timeout" ? 4 : 20 } };
       const f = await fixture(t, [short, short, short, short]);
       await writeFile(
         join(f.dir, "../tools/node"),
@@ -505,3 +535,19 @@ fi
     },
   );
 }
+
+test("an intervening one-shot decision ends earlier repeat authority", async (t) => {
+  const intervention = { name: "write", args: { path: "package.json", content: "{}" } };
+  const f = await fixture(t, [check, intervention, check]);
+  const { id, approval, pending } = await begin(f);
+  await f.api(f.token, { ...approval, kind: "repeat" });
+  const unrelated = await pending();
+  assert.match(unrelated.dialog.message, /package.json/);
+  assert.equal(unrelated.dialog.repeatCheck, "");
+  await f.api(f.token, { ...approval, name: unrelated.dialog.id });
+  const next = await pending();
+  assert.notEqual(next.dialog.id, unrelated.dialog.id);
+  assert.deepEqual(await f.starts(), ["first"]);
+  assert.equal((await f.call("state", { id })).live.repeatGrant, null);
+  await f.call("abort", { id });
+});

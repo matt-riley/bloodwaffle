@@ -177,13 +177,26 @@ test("project settings edit scoped checks and show their effective source", asyn
   const dialog = page.getByRole("dialog");
   await dialog.getByText("Project checks", { exact: true }).waitFor();
   await dialog.getByRole("button", { name: "Add check" }).click();
+  const repeat = dialog.getByRole("checkbox", {
+    name: "Offer repeat approval for this test",
+  });
+  assert.equal(await repeat.isDisabled(), true);
+  await dialog.getByLabel("Command").fill("node --test item.test.mjs");
+  await repeat.check();
   await dialog.getByLabel("Command").fill("npm test");
+  assert.equal(await repeat.isChecked(), false);
   await dialog.getByLabel("Path prefix").fill("tests");
   await click(page, "Save settings");
   await dialog.waitFor({ state: "hidden" });
   const share = await api(token, { op: "share", id: 2 });
   assert.deepEqual(share.checks, [
-    { command: "npm test", directory: "", prefix: "tests", kind: "test", repeatable: false },
+    {
+      command: "npm test",
+      directory: "",
+      prefix: "tests",
+      kind: "test",
+      repeatable: false,
+    },
   ]);
   assert.equal(share.checksActive, true);
   assert.equal(share.effectiveChecks.length, 1);

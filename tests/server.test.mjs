@@ -6586,7 +6586,10 @@ test("project check mappings validate scopes and expose responsible effective li
   ];
   await call("checks", { id: 2, checks });
   let share = await call("share", { id: 2 });
-  assert.deepEqual(share.checks, checks.map((check) => ({ ...check, repeatable: false })));
+  assert.deepEqual(
+    share.checks,
+    checks.map((check) => ({ ...check, repeatable: false })),
+  );
   assert.equal(share.checksActive, true);
   assert.equal(share.checksError, "");
   assert.equal(share.effectiveChecks.length, 1);
