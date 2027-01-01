@@ -1,0 +1,146 @@
+[197] tool exec call: await eval(load('day'))(`cat tests/shared-pilot.sh; cat mac/Swift/NativeIntegration/NativeIntegration.swift | head -169; head -120 mac/Swift/NativeIntegration/WorkspaceRequests.swift; cat tests/fixture.mjs | sed -n '187,391p'; head -110 tests/shared-pilot.mjs; head -100 scripts/mac.sh`,{max_output_tokens:3950})
+
+[198] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+Warning: truncated output (original token count: 7646)
+Total output lines: 690
+
+#!/bin/sh
+# Manual exercise only. Run at the checkout root with dependencies installed.
+set -eu
+unset TARGET BW_BINARY BW_WEB
+PATH=$(sh tests/fixture-toolchain.sh)
+export PATH
+root=$PWD
+revision=$(git rev-parse HEAD)
+stage=$(mktemp -d "${TMPDIR:-/tmp}/bloodwaffle-pilot.XXXXXX")
+trap 'rm -rf "$stage"' EXIT
+mkdir -p build
+git archive "$revision" -- src scripts package.blood package.lock package.json package-lock.json web > "$stage/source.tar"
+
+for arm in baseline candidate; do
+  (
+    mkdir "$stage/$arm"
+    cd "$stage/$arm"
+    tar -xf "$stage/source.tar"
+    ln -s "$root/node_modules" node_modules
+    if [ "$arm" = baseline ]; then
+      # Keep the scans, reports, approval gates and stale-write checks.
+      # Suppress only the two hints sent to the model. Fail on source drift.
+      node --input-type=module <<'JS'
+import assert from "node:assert/strict";
+import { readFile, writeFile } from "node:fs/promises";
+for (const [file, hint, replacement] of [
+  ["src/verification.blood", "    Verdict { report, reminder, revision }", "    Verdict { report, revision }"],
+  ["src/workers.blood", '    if !job.drift.is_empty() && opts.coding.read { opts.instructions.push("\\n${job.drift}") }', ""],
+]) {
+  const source = await readFile(file, "utf8");
+  assert.equal(source.split(hint).length, 2, "Review baseline for " + file);
+  await writeFile(file, source.replace(hint, replacement));
+}
+JS
+    fi
+    npm run build
+  )
+done
+node tests/shared-pilot.mjs "$stage" "$revision"
+import Foundation
+import AppKit
+import WaffleCore
+
+@main @MainActor
+struct NativeIntegration {
+    static func main() async throws {
+        let scenario = CommandLine.arguments.dropFirst().first
+    <truncated omitted_approx_tokens="3068" />ild -debug-info-format none -c release --arch "$arch" \
+    --product WaffleUI "$@"
+}
+# The app archive alone cannot satisfy 'import WaffleCore' on a fresh runner.
+# Keep just the module and its objects, never SwiftPM's path-dependent build state.
+cache_core() {
+  core="$BW_SWIFT_CACHE/core/$BW_SWIFT_CACHE_KEY"
+  mkdir -p "$core" || return 1
+  if [ -f "$products/Modules/WaffleCore.swiftmodule" ]; then
+    module="$products/Modules/WaffleCore.swiftmodule"
+    set -- "$products"/WaffleCore.build/*.o
+  else
+    # Swift Build emits a module directory and a single object per target.
+    module="$products/WaffleCore.swiftmodule/$arch-apple-macos.swiftmodule"
+    set -- "$products/WaffleCore.o"
+  fi
+  cp "$module" "$core/WaffleCore.swiftmodule" &&
+    xcrun libtool -static -o "$core/libWaffleCore.a" "$@" &&
+    (cd "$core" && shasum -a 256 WaffleCore.swiftmodule libWaffleCore.a > checksums)
+}
+products=
+if [ -n "${BW_SWIFT_CACHE:-}" ] && [ -f "$BW_SWIFT_CACHE/libWaffleUI.a" ] &&
+    [ -d "$BW_SWIFT_CACHE/GhosttyKit_GhosttyTerminal.bundle" ]; then
+  products=$BW_SWIFT_CACHE
+fi
+build_ui() {
+  if [ -n "$products" ]; then
+    # Always resolve the pinned sources, licences and XCFramework for verification.
+    swift_package package resolve
+    echo "Reusing compiled WaffleUI"
+  else
+    swift_build
+  fi
+}
+# The CLI embeds the web assets independently of the Swift build. Wait for
+# both compilers to succeed before staging anything from either one.
+if [ "$mode" = --build-cli ]; then
+  build_ui &
+  ui_pid=$!
+  cli_status=0
+  npm run build || cli_status=$?
+  wait "$ui_pid"
+  if [ "$cli_status" -ne 0 ]; then exit "$cli_status"; fi
+  stage_server
+else
+  stage_server
+  build_ui
+fi
+node scripts/verify-terminal.mjs
+if [ -z "$products" ]; then
+  products="$(swift_build --show-bin-path)"
+  if [ -n "${BW_SWIFT_CACHE:-}" ]; then
+
+[199] tool exec call: await eval(load('dayrun'))(`set -e; npm run build > ../batch08/basebuild.log 2>&1 || { tail -23 ../batch08/basebuild.log; exit 1; }; ./bloodwaffle --version; sh tests/shared-pilot.sh > ../batch08/pilot-baseline.log 2>&1 || { tail -30 ../batch08/pilot-baseline.log; exit 1; }; cp build/shared-pilot.json ../batch08/pilot-baseline.json; tail -12 ../batch08/pilot-baseline.log`,{yield_time_ms:5})
+
+>>> TRANSCRIPT DELTA END
+
+Reviewed Codex session id: 01a2c732-e54e-7422-b2ba-5a56941d9634
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following next action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "export PATH=\"$HOME/.local/share/mise/installs/node/24/bin:$HOME/.local/share/mise/installs/github-anomalyco-blood/0.0.28:$PATH\"; set -e; npm run build > ../batch08/basebuild.log 2>&1 || { tail -23 ../batch08/basebuild.log; exit 1; }; ./bloodwaffle --version; sh tests/shared-pilot.sh > ../batch08/pilot-baseline.log 2>&1 || { tail -30 ../batch08/pilot-baseline.log; exit 1; }; cp build/shared-pilot.json ../batch08/pilot-baseline.json; tail -12 ../batch08/pilot-baseline.log"
+  ],
+  "cwd": "/private/tmp/bw141/day08",
+  "environment_id": "local",
+  "justification": "May I use local Blood and Swift caches, disposable loopback test servers and test browsers to validate batch 08?",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
