@@ -705,6 +705,21 @@ test("an unresolved check and an interrupted command stay visible after their ou
   assert(!brief(seen.at(-1)).includes("Failed check"));
 });
 
+test("instructions beyond the tracked limit are reported until the next task", async (t) => {
+  const { send, bury, edit, seen } = await kitchen(t);
+  const { selected: id } = await send(2, GOAL);
+  let state = await send(id, CONSTRAINT);
+  assert.equal(state.usage.recall.dropped, 0);
+  await edit((site) => {
+    site.places.find((p) => p.id === id).task.dropped = 2;
+  });
+  state = await bury(id);
+  assert(brief(seen.at(-1)).includes(CONSTRAINT));
+  assert.equal(state.usage.recall.dropped, 2);
+  state = await send(id, "New task: write the docs.");
+  assert.equal(state.usage.recall.dropped, 0);
+});
+
 test("the block never shortens a complete read, and oversize input still fails locally", async (t) => {
   const { send, bury, seen, folder } = await kitchen(t, {
     respond: ({ body }) => {

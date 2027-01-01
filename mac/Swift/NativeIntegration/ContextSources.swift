@@ -32,14 +32,19 @@ extension NativeIntegration {
          {"event":\(entry.id),"kind":"correction","state":"included"},
          {"event":999999,"kind":"task","state":"unavailable"},
          {"event":\(entry.id),"kind":"constraint","state":"excluded"},
-         {"event":1,"kind":"later-kind","state":"later-state"}]}
+         {"event":1,"kind":"later-kind","state":"later-state"},
+         {"event":0,"kind":"check","state":"included"}]}
         """)
         let notes = usage.contextNotes()
         precondition(notes.contains("Earlier messages quoted · about 90 tokens"))
         precondition(notes.contains("The start of this task is unclear") && notes.contains("1 earlier instruction no longer tracked"))
         let sources = usage.recall!.sources
-        precondition(sources.map(\.title) == ["Correction", "Task as first requested", "Instruction", "Earlier message"])
-        precondition(sources.map(\.status) == ["Included for the model", "No longer stored", "Left out after an access change", "Not included"])
+        precondition(sources.map(\.title) == ["Correction", "Task as first requested", "Instruction", "Earlier message", "Failed check"])
+        precondition(sources.map(\.status) == ["Included for the model", "No longer stored", "Left out after an access change", "Not included", "Included for the model"])
+
+        // A source without a message offers neither action.
+        precondition(sources[4].entry(in: state.events) == nil && !sources[4].canQuote)
+        precondition(sources[4].missing == "No message records this" && sources[1].missing == "Original message unavailable")
 
         // Quoting keeps the draft, its audience and every earlier event.
         store.chooseMode(.team)
@@ -52,6 +57,8 @@ extension NativeIntegration {
         precondition(store.error == "This message is no longer available." && store.draft == draft)
         store.error = nil
         store.quoteSource(sources[2], displayed: state)
+        precondition(store.error == nil && store.draft == draft)
+        store.quoteSource(sources[4], displayed: state)
         precondition(store.error == nil && store.draft == draft)
         let current = try await api.read(id: parent.id, frame: "context", revision: 0, instance: "")!.0
         precondition(current.events.map(\.id) == state.events.map(\.id))

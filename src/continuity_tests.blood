@@ -11,12 +11,13 @@ test "a request without omissions has the same bytes with and without earlier in
             ]
             let bodies: Vec<str> = []
             for facts in [0u64, 1] {
-                let recall = Continuity { unclear: facts == 1 }
+                let recall = Continuity { unclear: facts == 1, dropped: 3 * facts }
                 if facts == 1 { recall.facts.push(Fact { event: 4, kind: "constraint", label: "Historical constraint", text: "Keep the old name." }) }
                 let opts = Settings { instructions: "Be brief." }
                 let usage = Usage {}
                 let fitted = request_history(model, mut opts, history, 2, false, mut usage, recall)?
                 assert usage.recall.sources.is_empty() && usage.recall.tokens == 0
+                assert usage.recall.dropped == 3 * facts
                 assert fitted.len() == 3
                 if api == "anthropic-messages" { let _ = bind_thinking(mut fitted, model, opts) }
                 bodies.push(if api == "openai-responses" { responses_body(model, opts, fitted) }
@@ -120,6 +121,13 @@ test "a failed check in the current turn replaces an older report until it passe
     ] }] }
     let live = failed_checks(p, gate)
     assert live.len() == 1 && live[0].command == "npm test"
+    // No retained message records this run, so the quote names none.
+    let recall = Recall {}
+    let text = compose_brief(live, 300, mut recall)
+    assert text.contains("\nFailed check. Later work may have changed the result:\n> npm test")
+    assert !text.contains("event 0") && recall.sources[0].event == 0
+    p.events.push(Event { id: 3, kind: "tool-error", author: 0, name: "bash", text: "failed", time: 1, detail: "{\"command\":\"npm test\"}" })
+    assert failed_checks(p, gate)[0].label.starts_with("Failed check, event 3. ")
     let summary = VerificationSummary { result: "Failed", evidence: "", checks: [CheckRecord { command: "npm test", kind: "test", outcome: "failed" }] }
     p.events.push(Event { id: 4, kind: "verification", author: 0, name: "", text: "", time: 1, detail: std.json.encode(summary) })
     assert failed_checks(p, Verification {}).len() == 1

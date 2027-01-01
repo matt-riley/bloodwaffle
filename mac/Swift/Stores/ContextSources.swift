@@ -14,7 +14,7 @@ extension WorkspaceStore {
     package func quoteSource(_ source: ContextRecall.Source, displayed: Snapshot) {
         guard !busy, !closed, !retryingSend, let state = detail, state.selected == displayed.selected,
               state.current?.canWrite == true, source.canQuote, var value = draft else { return }
-        guard let entry = state.events.first(where: { $0.id == source.event }) else {
+        guard let entry = source.entry(in: state.events) else {
             error = Self.missingSource
             return
         }

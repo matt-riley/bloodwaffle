@@ -6086,7 +6086,8 @@ function showContext() {
     );
   const canQuote = item()?.role >= 2 && !$("#composer").hidden;
   const rows = sources.map((source) => {
-    const e = state.events.find((e) => e.id === source.event);
+    // Event zero means that no message records this source.
+    const e = source.event && state.events.find((e) => e.id === source.event);
     const preview = e
       ? Array.from(e.text.slice(0, 400).trim().replace(/\s+/g, " "))
       : [];
@@ -6109,7 +6110,9 @@ function showContext() {
             ? button("context-quote", "Quote in draft", "", e.id)
             : "") +
           "</div>"
-        : "<span>Original message unavailable.</span>") +
+        : source.event
+          ? "<span>Original message unavailable.</span>"
+          : "<span>No message records this.</span>") +
       "</div>"
     );
   });

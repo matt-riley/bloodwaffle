@@ -523,7 +523,7 @@ private struct ModelMenu: View {
             let sources = usage.recall?.sources ?? []
             ForEach(sources.indices, id: \.self) { i in
                 let source = sources[i]
-                let entry = state.events.first { $0.id == source.event }
+                let entry = source.entry(in: state.events)
                 Menu(source.title + " · " + source.status) {
                     if let entry {
                         Text(verbatim: entry.name + " · " + entry.text.prefix(80).split(whereSeparator: \.isNewline).joined(separator: " "))
@@ -531,7 +531,7 @@ private struct ModelMenu: View {
                         if source.canQuote {
                             Button("Quote in draft") { store.quoteSource(source, displayed: state) }
                         }
-                    } else { Text("Original message unavailable") }
+                    } else { Text(source.missing) }
                 }
             }
         }

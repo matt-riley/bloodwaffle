@@ -1,5 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { agent, btn, click, newPage, readingPage } from "./helpers.mjs";
 import {
   CONSTRAINT,
@@ -34,13 +36,14 @@ const row = (page, name) =>
 
 test("a shortened request names its sources and returns to one without sending", async (t) => {
   const seen = [];
-  const { base, token, call, done, providerBase } = await agent(t, {
+  const fixture = await agent(t, {
     blank: true,
     onModel({ body, res }) {
       seen.push(body);
       answer(res, body, { text: "Batter settles. ".repeat(220) });
     },
   });
+  const { base, token, call, done, providerBase } = fixture;
   await call("add-provider", {
     name: "small",
     kind: "openai-completions",
@@ -54,6 +57,16 @@ test("a shortened request names its sources and returns to one without sending",
     ({ id } = await call("prompt", { id, text }));
     state = await done(id);
   }
+  // Record two older instructions as dropped, as the 64-source cap does.
+  await fixture.stop();
+  const path = join(fixture.dir, "site.json");
+  const site = JSON.parse(await readFile(path, "utf8"));
+  site.places.find((p) => p.id === id).task.dropped = 2;
+  await writeFile(path, JSON.stringify(site));
+  await fixture.start();
+  await call("prompt", { id, text: "Five" });
+  state = await done(id);
+  assert.equal(state.usage.recall.dropped, 2);
   assert(brief(seen.at(-1)).includes(CONSTRAINT));
   const event = state.events.find((e) => e.text === CONSTRAINT).id;
 
@@ -74,7 +87,9 @@ test("a shortened request names its sources and returns to one without sending",
   const text = await source.innerText();
   assert.match(text, /Instruction/);
   assert.match(text, /Included for the model/);
-  assert.match(await page.locator("#modal").innerText(), /older messages/);
+  const summary = await page.locator("#modal").innerText();
+  assert.match(summary, /older messages/);
+  assert.match(summary, /2 earlier instructions no longer tracked/);
 
   await click(source, "Open message");
   await page.locator("#modal").waitFor({ state: "hidden" });
@@ -92,7 +107,7 @@ test("a shortened request names its sources and returns to one without sending",
   assert(value.startsWith(draft + "\n\nQuoted from "), value);
   assert(value.includes(" · message " + event + " · "), value);
   assert(value.endsWith("\n> " + CONSTRAINT + "\n\n"), value);
-  assert.equal(seen.length, 6, "Quoting sends nothing");
+  assert.equal(seen.length, 7, "Quoting sends nothing");
   assert.equal(
     (await call("state", { id })).events.length,
     state.events.length,
@@ -130,6 +145,7 @@ test("missing, withdrawn and older source records are shown honestly", async (t)
       { event: 999, kind: "task", state: "unavailable" },
       { event: reply.id, kind: "constraint", state: "excluded" },
       { event: 998, kind: "later-kind", state: "later-state" },
+      { event: 0, kind: "check", state: "included" },
     ],
   };
   await update({ usage: { ...usage, omitted: 3, recall } });
@@ -142,6 +158,9 @@ test("missing, withdrawn and older source records are shown honestly", async (t)
   assert.match(await missing.innerText(), /No longer stored/);
   assert.match(await missing.innerText(), /Original message unavailable/);
   assert.equal(await missing.getByRole("button").count(), 0);
+  const unrecorded = row(page, "Failed check");
+  assert.match(await unrecorded.innerText(), /No message records this/);
+  assert.equal(await unrecorded.getByRole("button").count(), 0);
   const withdrawn = row(page, "Instruction");
   assert.match(await withdrawn.innerText(), /access change/);
   assert.equal(await btn(withdrawn, "Quote in draft").count(), 0);

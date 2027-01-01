@@ -27,8 +27,15 @@ package struct ContextRecall: Decodable {
             default: "Not included"
             }
         }
+        // Event zero means that no message records this source.
+        package func entry(in events: [Entry]) -> Entry? {
+            event == 0 ? nil : events.first { $0.id == event }
+        }
+        package var missing: String {
+            event == 0 ? "No message records this" : "Original message unavailable"
+        }
         // A withdrawn source stays readable, but is not offered for reuse.
-        package var canQuote: Bool { state != "excluded" }
+        package var canQuote: Bool { event != 0 && state != "excluded" }
     }
     package let tokens: UInt64
     package let unclear: Bool
