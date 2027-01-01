@@ -1,0 +1,538 @@
+[52] tool exec call: await eval(load('sh'))(`sed -n '4240,4315p;4430,4530p;4980,5060p' web/app.js; rg -n 'function .*pprov|function .*eview|requestAction|actionButton|planDocument|version\\b.*plan|Plan' web/app.js|head -100; sed -n '735,905p' tests/browser.mjs`)
+
+[53] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+        ? ""
+        : '<textarea name="text" rows="4" aria-label="Response"></textarea>';
+  const confirm = d.method === "confirm";
+  const preview = confirm ? toolPreview(d) : [["Message", d.message]];
+  const key = JSON.stringify([turn.id, turn.token, turn.name]);
+  // Escape can dismiss the review while its response is still in flight.
+  if (pendingApprovals.has(key)) return toast("Updating approvals…");
+  dialog(
+    d.title || "Approval required",
+    '<p class="approvalTime" role="timer"></p>' +
+      (review
+        ? '<p class="dim">' +
+          esc(row(turn.id).name) +
+          " · " +
+          esc(review.folder) +
+          "</p>"
+        : "") +
+      (d.reason ? "<p>" + esc(d.reason) + "</p>" : "") +
+      '<div class="toolPreview"></div>' +
+      control +
+      '<div class="line">' +
+      button("agent-dialog-cancel", "Decline", "close", "", "outline") +
+      (preview ? submit(confirm ? "Allow once" : "Submit") : "") +
+      "</div>",
+    preview ? (data) => respond(true, data.text || "") : null,
+    true,
+  );
+  const form = $("#dialogForm");
+  showToolPreview(form.querySelector(".toolPreview"), preview);
+  function showTime() {
+    if (!form.isConnected || !modal.open) return;
+    const timer = form.querySelector(".approvalTime");
+    if (!current()) {
+      timer.textContent = "Review closed";
+      return;
+    }
+    const deadline = (review || state).live.approvalDeadline;
+    if (!deadline) return;
+    const left = Math.ceil((deadline - performance.now()) / 1000);
+    timer.textContent =
+      left > 0
+        ? Math.floor(left / 60) +
+          ":" +
+          String(left % 60).padStart(2, "0") +
+          " left"
+        : "Expired";
+    if (left > 0) setTimeout(showTime, 1000);
+  }
+  sho<truncated omitted_approx_tokens="3096" />For();
+    await click(page, "Plan");
+    const prompt = page.locator("#prompt");
+    assert.equal(await prompt.inputValue(), "/plan ");
+    await prompt.pressSequentially("Add project conventions");
+    await click(page, "Send");
+    await btn(page, "Review plan").waitFor();
+    await snap(page, "planning");
+    await click(page, "Revise plan");
+    assert.equal(await prompt.inputValue(), "/plan ");
+    await prompt.fill("");
+    await click(page, "Review plan");
+    await page.setViewportSize({ width: 320, height: 640 });
+    await click(page, "Edit");
+    await snap(page, "mobile-editor");
+    assert(
+      await page
+        .locator("#document")
+        .evaluate(
+          (el) =>
+            el.scrollWidth <= el.clientWidth &&
+            el.querySelector('[data-act="save-doc"]').getBoundingClientRect()
+              .right <= el.getBoundingClientRect().right,
+        ),
+      "Editor toolbar, including Save, fits the narrowest screen",
+    );
+    assert.equal(
+      await page.locator("#editor").evaluate((el) => el.scrollTop),
+      0,
+    );
+    assert.equal(await btn(page, "Approve v1 and implement").count(), 0);
+    await page
+      .getByLabel("Edit document")
+      .fill(
+        "# Team conventions\n\nCheck before committing.\n\n## Verification\n\nRead the file.",
+      );
+    await click(page, "Save");
+    await btn(page, "Approve v2 and implement").waitFor();
+    await page.setViewportSize({ width: 360, height: 690 });
+    await snap(page, "review-plan");
+    await click(page, "Approve v2 and implement");
+    const d = page.getByRole("dialog");
+    await d.getByText(/Check before committing/).waitFor();
+    await click(d, "Approve v2 and implement");
+    await click(page, "Allow write?");
+    await d.getByText(/control file/).waitFor();
+    await snap(page, "guardrail");
+
+[54] tool exec call: await eval(load('sh'))(`sed -n '1790,1845p;2080,2116p;2460,2590p;4340,4377p;4532,4588p;5060,5108p' web/app.js; rg -n 'approvalIsCurrent|state\\.actions|versions|history\"|function (doc|version|plan)' ../draft03/web/app.js |head -100; rg -n 'review|plan' mac/Swift/Models/RunApproval.swift; rg -n '\"approve-plan\"|\"revise-plan\"|\"Review plan\"|fn .*history|document_history' src |head -55`)
+
+[55] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+    "agent-action",
+    a.label,
+    a.op === "compose" ? "list" : "",
+    JSON.stringify(a),
+    a.version ? "primary small" : "outline small",
+  );
+function render(unchangedRows = false, unchangedDocument = false) {
+  // Composer controls and approval banners can change the available height
+  // temporarily. Restore the reading position only after they have settled.
+  const saved = reader.capture();
+  if (modal.open && approvalIsCurrent && !approvalIsCurrent()) {
+    modal.querySelector('[type="submit"]').disabled = true;
+    toast(
+      "The request, draft or session settings changed. Close this dialog and review again.",
+    );
+  }
+  const p = item(),
+    start = p?.kind === "global" || p?.kind === "project",
+    doc = p?.kind === "document",
+    applet = p?.kind === "widget";
+  document.title = (p ? p.name + " · " : "") + "Bloodwaffle";
+  if (!unchangedRows || p?.awaitingTool) renderRail();
+  else if (p?.kind === "session") {
+    const labels = activity(p, state);
+    for (const marks of $("#tree").querySelectorAll(
+      ".branch.selected .activity-list",
+    )) {
+      setHTML(marks, activityMarks(labels));
+      marks.parentElement.setAttribute("aria-description", labels.join(", "));
+    }
+  }
+  renderBar(p);
+  const strip = $("#contextActions");
+  strip.hidden = !state.status || !!edit;
+  setHTML(
+    strip,
+    strip.hidden
+      ? ""
+      : "<strong>" +
+          icon("list") +
+          esc(state.status) +
+          "</strong>" +
+          state.actions.map(actionButton).join(""),
+  );
+  const canWrite = p && p.role >= 2 && p.active;
+  $("#room").classList.toggle("start", Boolean(start));
+  $("#welcome").hidden = !start || !canWrite;
+  $("#transcript").hidden = p?.kind !== "session";
+  $("#document").hidden = !doc;
+  $("#widget").<truncated omitted_approx_tokens="3225" />(mut db: Site, dir: str, i: u64) -> Publication needs { std.sys.Fs } fails { Problem } {
+src/retention.blood:79:fn history_checkpoint(mut db: Site, dir: str, indices: Vec<u64>) -> Publication needs { std.sys.Fs } fails { Problem } {
+src/planning.blood:104:        out.actions.push(AgentAction { op: "open", label: "Review plan", id: plan.document })
+src/planning.blood:116:            out.actions.push(AgentAction { op: "approve-plan", label: "Approve v${p.version} and implement", id,
+src/operations.blood:54:        "inherit" | "withdraw" | "dismiss" | "approve" | "approve-plan" => (a.op.clone(), a.id, a.subject)
+src/context.blood:117:fn history_cost(history: Vec<Message>, first: u64, end: u64, model: Model) -> Cost {
+src/context.blood:146:fn preceding_batch(history: Vec<Message>, end: u64) -> u64 {
+src/context.blood:204:fn fit_history(model: Model, history: Vec<Message>, active: u64, compact: bool, mut room: Cost,
+src/context.blood:260:fn request_history(model: Model, mut opts: Settings, history: Vec<Message>, active: u64, compact: bool,
+src/workers.blood:195:    if a.op == "approve-plan" { prompt = approved_plan_prompt(rt.db, who, i, a, opts.folder)? }
+src/workers.blood:215:    if (a.op == "approve" || a.op == "approve-plan") && a.kind != "reviewed-model" {
+src/workers.blood:218:    if prompt.trim().is_empty() || (a.op != "approve-plan" && prompt.len() > 65536) { fail invalid("Enter a prompt of up to 64 KiB.") }
+src/workers.blood:220:    if a.op != "approve" && a.op != "approve-plan" {
+src/workers.blood:235:    let doc = if draft.is_some() || a.op == "approve-plan" { 0u64 } else { rt.db.places[i].plan.document }
+src/workers.blood:253:    let expansion = if a.op == "approve-plan" || a.op == "approve" {
+src/workers.blood:279:    } else if a.op == "approve-plan" {
+src/workers.blood:893:fn repair_history(mut p: Place) {
+
+[56] tool exec call: await eval(load('sh'))(`cat src/planning.blood |head -155; sed -n '1070,1175p' web/app.js; sed -n '2570,2695p' ../draft03/web/app.js; sed -n '4880,4958p' tests/browser.mjs; sed -n '6110,6157p' ../draft03/web/app.js; rg -n 'document_history|op == "history"|"history" =>' src/*.blood`)
+
+[57] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+namespace bloodwaffle
+
+// Plans are normal versioned documents under the session. The session owns
+// the mode, so reconnecting or changing clients cannot raise tool privileges.
+@derive(std.Json)
+struct Plan {
+    active: bool = false
+    document: u64 = 0
+    folder: str = ""
+}
+
+@derive(std.Json)
+struct AgentAction {
+    op: str
+    label: str
+    id: u64
+    subject: u64 = 0
+    version: u64 = 0
+    text: str = ""
+}
+
+// Approvals always run in the session, even from its plan document.
+// Only project a draft to a reviewer who can already open that document.
+@derive(std.Json)
+struct ApprovalTarget {
+    id: u64, model: str, thinking: str, folder: str, catalog: str
+    planning: bool, document: u64, version: u64 = 0, draft: str = ""
+}
+
+fn approval_target(mut out: Snapshot, db: Site, who: u64, session: Place, document: bool, fallback: str) {
+    let opts = settings(db, session.id, fallback)
+    let model = opts.model.clone()
+    if model.is_empty() && !out.missingDefault && !out.models.is_empty() { model = out.models[0].clone() }
+    let target = ApprovalTarget { id: session.id, model, thinking: opts.thinking.clone(), folder: opts.folder.clone(),
+        catalog: out.modelCatalog.clone(), planning: session.plan.active, document: session.plan.document }
+    if target.document != 0 {
+        let role = if document { VIEW } else { PARTICIPATE }
+        let .Ok(j) = try check(db, who, target.document, role) else { return }
+        if !active(db, target.document) { return }
+        target.version = db.places[j].version
+        if !document { target.draft = db.places[j].text.clone() }
+    }
+    out.approval = .Some(target)
+}
+
+fn has_verification(text: str) -> bool {
+    let fence = ""
+    let section: u64 = 0
+    for raw in text.lines() {
+        let l<truncated omitted_approx_tokens="3896" />onst fixture = await ownerPage(t);
+  const { page, folder } = fixture;
+  await repository(folder);
+  const { change } = await prepareProjectChange(t, fixture);
+  const url = page.url();
+  await page.locator("#prompt").fill("Private prompt");
+  await click(page, "Files");
+  await click(page, "note.txt");
+  await btn(page, "Download").waitFor();
+  form.oninput = () => {
+    draft.dirty = editor.value !== editor.defaultValue || !!name?.value;
+  };
+}
+async function versions(p, version = 0) {
+  const r = await api("history", { id: p.id, version });
+  if (p.id !== selected) return;
+  if (!version) {
+    dialog(
+      "Version history",
+      r.versions
+        .reverse()
+        .map((v) =>
+          button(
+            "version",
+            "Revision " + v.version + " · " + new Date(v.time).toLocaleString(),
+            v.version === p.version ? "check" : "",
+            v.version,
+          ),
+        )
+        .join(""),
+    );
+  } else {
+    const restore = version < p.version && p.role >= 2 && p.active;
+    dialog(
+      "Revision " + version,
+      '<textarea class="mono" aria-label="Previous version" rows="12" readonly>' +
+        esc(r.text) +
+        '</textarea><div class="line">' +
+        button("versions", "Back", "back", p.id, "outline") +
+        (restore ? submit("Restore as new revision") : "") +
+        "</div>",
+      async () => {
+        if (restore)
+          await update("edit", { id: p.id, version: p.version, text: r.text });
+      },
+      true,
+    );
+  }
+}
+
+const pendingFiles = new WeakMap();
+function attachmentStatus(text, error = false) {
+  const status = $("#attachmentStatus");
+  status.classList.toggle("error", error);
+  setHTML(status, "<span>" + esc(text) + "</span>");
+  status.hidden = !text;
+}
+src/server.blood:199:        "history" => http.Response.json(200, editions(rt.db, who, a)?)
+
+[58] tool exec call: await eval(load('sh'))(`rg -n 'fn editions|struct Edition|fn snapshot|\\.modelCatalog =|out\\.thinking|\\.catalog =' src/*.blood; sed -n '4960,5030p' tests/browser.mjs; rg -n 'function (dialog|decisionDialog|think|worker)|const worker|plan|approvalIsCurrent' ../draft03/web/app.js |head -85; sed -n '1830,1858p' ../draft03/web/app.js; rg -n 'function (renderBar|renderComposer|renderWarning)|#contextActions|#panelbody|\\.review\\b|\\.destinations' web/style.css|head -60; git status -sb; git -C ../speak03 log --oneline -1`)
+
+[59] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+src/model.blood:65:struct Edition { version: u64, text: str, time: u64 }
+src/content.blood:13:fn editions(db: Site, who: u64, a: Action) -> History fails { Problem } {
+src/workers.blood:150:        if out.thinking.is_empty() { out.thinking = p.thinking.clone() }
+src/views.blood:120:fn snapshot(rt: Runtime, who: u64, id: u64, cursor: str = "", after: u64 = 0,
+src/views.blood:140:        out.modelCatalog = model_catalog(rt)
+src/views.blood:173:        out.thinking = p.thinking.clone()
+src/views.blood:319:        out.thinking = db.places[i].thinking.clone()
+  assert.doesNotMatch(
+    await page.evaluate(() => JSON.stringify(history.state)),
+    /note\.txt|Private prompt|project/,
+  );
+  await page.goBack();
+  await page.locator("#panel").waitFor({ state: "hidden" });
+  assert.equal(page.url(), url);
+  assert.equal(await page.locator("#prompt").inputValue(), "Private prompt");
+  await page.goForward();
+  await btn(page, "Upload here").waitFor();
+  assert.equal(await btn(page, "Download").count(), 0);
+  await click(page, "Changes");
+  await page.locator("#panelbody .checkoutNote").waitFor();
+  await page.goBack();
+  await page.locator("#panel").waitFor({ state: "hidden" });
+  await change();
+  await page.goForward();
+  await page.getByText(/Review unavailable/).waitFor();
+  assert.equal(await page.locator("#panel").isVisible(), false);
+  assert.equal(await page.locator("#prompt").inputValue(), "Private prompt");
+});
+
+test("the review overlay leaves one active reading surface and preserves a dirty document", async (t) => {
+  const { page } = await ownerPage(t);
+  await click(page, "Welcome");
+  await click(page, "Edit");
+  await page.locator("#editor").fill("Keep this edit");
+  await click(page, "Files");
+  for (const width of [320, 760, 1024, 1199, 1200]) {
+<truncated omitted_approx_tokens="1384" />    a.version ? "primary small" : "outline small",
+  );
+function render(unchangedRows = false, unchangedDocument = false) {
+  if (modal.open && approvalIsCurrent && !approvalIsCurrent()) {
+    approvalIsCurrent = null;
+    if (modal.classList.contains("toolDecision")) {
+      modal.close();
+      toast("This approval is no longer active. Review the current turn.");
+    } else {
+      for (const control of modal.querySelectorAll(
+        '[type="submit"], .decisionActions button:not([data-act=close])',
+      ))
+        control.disabled = true;
+      toast(
+        "The request, draft or session settings changed. Close this dialog and review again.",
+      );
+    }
+  }
+  const p = item(),
+    start = p?.kind === "global" || p?.kind === "project",
+    doc = p?.kind === "document",
+    applet = p?.kind === "widget";
+  document.title = (p ? p.name + " · " : "") + "Bloodwaffle";
+830:#contextActions {
+842:#panelbody .checkoutNote {
+858:#contextActions strong {
+866:#contextActions .outline:first-of-type {
+870:#contextActions button,
+877:  #contextActions {
+880:  #contextActions strong {
+1310:#panelbody .fence pre {
+1319:#panelbody .fence.wrap pre {
+1401:.destinations {
+1409:.destinations button {
+1414:.destinations [aria-current] {
+1419:#panelbody {
+1425:#panelbody pre {
+1430:#panelbody.shell {
+1434:#panelbody.shell .xterm {
+1481:#panelbody:focus-visible,
+1822:  #contextActions:has(.primary) {
+1827:  #contextActions strong,
+1828:  #contextActions .primary {
+2072:#panelbody .xterm-viewport,
+2073:#panelbody .xterm-screen {
+2077:#panelbody h3 {
+2083:#panelbody .row code {
+2088:#panelbody pre.diff {
+2132:.review {
+2141:.toolPreview .review {
+2148:.toolPreview .review:not(:empty) {
+2177:#panelbody > pre {
+2180:#panelbody > pre:not(.diff) {
+## griddle/03-prompt
+1a2ae05 feat(mac): consolidate prompt choices and grow the native composer
+
+[60] tool exec call: await eval(load('sh'))(`sed -n '1,37p' src/content.blood; sed -n '120,193p' src/views.blood; sed -n '5037,5088p' tests/browser.mjs; sed -n '404,461p' ../draft03/web/app.js; sed -n '4358,4405p' ../draft03/web/app.js; sed -n '830,889p;1401,1432p;1806,1836p' web/style.css; cat web/requests.js |head -95; head -50 ../144`)
+
+[61] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+namespace bloodwaffle
+
+fn is_content(kind: str) -> bool { kind == "document" || kind == "widget" }
+
+@derive(std.Json, Copy)
+struct Version { version: u64, time: u64 }
+
+@derive(std.Json)
+struct History { versions: Vec<Version> = [], text: str = "" }
+
+// Historical versions are kept separately from live snapshots. A restore is
+// a normal, version-checked edit, so the replaced text is itself recoverable.
+fn editions(db: Site, who: u64, a: Action) -> History fails { Problem } {
+    let i = check(db, who, a.id, VIEW)?
+    let p = db.places[i]
+    if !is_content(p.kind) { fail invalid("Choose a document or widget.") }
+    let out = History {}
+    let found = a.version == 0 || a.version == p.version
+    for prior in p.editions {
+        out.versions.push(Version { version: prior.version, time: prior.time })
+        if prior.version == a.version { out.text = prior.text.clone(); found = true }
+    }
+    if p.version == a.version { out.text = p.text.clone() }
+    if !found { fail missing() }
+    out.versions.push(Version { version: p.version, time: p.updated })
+    out
+}
+
+// Reading a widget includes interacting with its shared state.
+// Writing the HTML itself requires Participant. Both versions must match to
+// prevent an old frame from overwriting changes on another device.
+fn content_target(db: Site, who: u64, a: Action) -> u64 fails { Problem } {
+    let u = person(db, who)?
+    if db.people[u].blocked { fail denied() }
+    if a.op == "edit" {
+        let i = check(db, who, a.id, PARTICIPATE)?
+        if a.id == ROOT { fail denied() }
+fn snapshot(rt: Runtime, who: u64, id: u64, cursor: str = "", after: u64 = 0,
+    body: DocumentBody = .Rendered) -> Snapshot fails { Problem } {
+    let u = person(rt.db, who)?
+    let work = has_work(rt.db, who)
+    let out = Snapshot { revision: rt.revision, who, name:<truncated omitted_approx_tokens="4851" />ontrast, larger text, reduced transparency and motion.
+- Check keyboard-only and screen-reader journeys in addition to geometry and snapshots. Label simulated, device and manual results separately. An unrun check stays open. Use the existing #140 pilot for human task outcomes.
+- Gates are a correct role-scoped action on first attempt, no stale consent, no lost draft, no obscured focused control and no unexplained visual difference. Record steps, wrong turns, failures and supporting evidence. Compare against a baseline before claiming faster work. Retain the smallest reproducible failing case.
+
+## Review criteria
+
+- [x] Compare one populated desktop view and its compact equivalent in each client against this reference.
+- [x] Record any deliberate platform exceptions on the consuming issue and reconcile contradictory guidance before copying it into another surface.
+
+Use [WCAG 2.2](https://www.w3.org/TR/WCAG22/) as the web AA target and Apple’s [toolbar guidance](https://developer.apple.com/design/human-interface-guidelines/toolbars), [sidebar guidance](https://developer.apple.com/design/human-interface-guidelines/sidebars) and [Liquid Glass guidance](https://developer.apple.com/documentation/technologyoverviews/adopting-liquid-glass) for native chrome.
+
+## Foundation review
+
+Compared populated regular and constrained layouts across both clients in light and dark. The [comparison notes](https://github.com/matt-riley/bloodwaffle/blob/2fcdbc1/docs/griddle-review.md) cover 320–1440 CSS pixels on the web and 810 × 520 through 1440 × 900 points on Mac. The compact comparison caught a hidden status and an empty native transcript. #292 fixes both and exercises them in the packaged app. Subsequent scenario checks remain with #199, #200 and #201.
+
+This completes the first reference review. Device testing, spoken navigation and the working-day review remain open under #141.
+
+[62] tool exec call: text(load("archiveWeb"));text(load("asset"));await eval(load('sh'))(`sed -n '5085,5120p' tests/browser.mjs; rg -n 'Approval|approve-plan|Review plan|Revise plan|plan document|Show Plan' tests/{shared-pilot.mjs,*.test.mjs} |head -40; sed -n '1,75p' ../draft03/probe.mjs; ls -1 ../ |rg '(^preview|^pv-|^baseline|^web02)'|tail -13`)
+
+[63] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+async(tag,ref='HEAD')=>((cmd,opts)=>((cmd,opts)=>(async(cmd,opts={})=>{let r=await tools.exec_command({cmd,workdir:"/private/tmp/bw141/layers",...opts});text(r.output);if(r.session_id)text(r.session_id)})(cmd,{sandbox_permissions:'require_escalated',justification:'May I access GitHub and manage the requested Bloodwaffle PR stacks and CI?',...opts}))(cmd,{yield_time_ms:1,justification:'May I use the local Blood and Swift caches, run disposable loopback test servers and launch the test browsers for this stack?',...opts}))(`set -e; mkdir -p ../${tag}; git archive ${ref} | tar -x -C ../${tag}; cp -R web/vendor ../${tag}/web/; ln -s "$PWD/node_modules" ../${tag}/node_modules; cd ../${tag}; npm run build > ../${tag}build.log 2>&1; out=0; for engine in webkit chromium; do BW_BROWSER=$engine node --test tests/ci-browser.mjs > ../${tag}-$engine.log 2>&1 || out=1; tail -10 ../${tag}-$engine.log | cut -c1-155; done; exit "$out"`)
+async(before,file,n)=>{let r=await tools.exec_command({workdir:load('path'),cmd:"grep 'for file in \\[.*index.html' src/server.blood"});let s=r.output.trimEnd();await eval(load("patch"))(`*** Update File: scripts/build.mjs
+@@
+   "${before}",
++  "${file}",
+*** Update File: src/server.blood
+@@
+-${s}
++${s.replace('"] {','", "'+file+'"] {')}
+@@
+         ${n-1} => http.Response.ok(rt.assets[${n-4}].clone()).with_content_type("text/javascript; charset=utf-8")
++        ${n} => http.Response.ok(rt.assets[${n-3}].clone()).with_content_type("text/javascript; charset=utf-8")
+@@
+         b.add(.Get, "/${before}", ${n-1})?
++        b.add(.Get, "/${file}", ${n})?`)}
+  await page.locator("#prompt").fill("My feedback");
+  await click(page, "Files");
+  await click(page.locator("#panel"), "Plan");
+  await page.locator("#panel").getByText("Read the new guide.")<truncated omitted_approx_tokens="1170" />== status
+        : item.failure()?.errorText !== "net::ERR_FAILED")
+    )
+      return;
+    page.off(event, record);
+    allowances.get(page).push({
+      url: request.url(),
+      error: status
+        ? "Failed to load resource: the server responded with a status of " +
+          status +
+          " ("
+        : "Failed to load resource: net::ERR_FAILED",
+    });
+  };
+  page.on(event, record);
+}
+async function newPage(t, browser, options) {
+  const context = await browser.newContext(options);
+  const errors = [],
+    messages = [];
+  context.on("page", (page) => allowances.set(page, []));
+  context.on("weberror", (event) => {
+    const error = event.error();
+    errors.push(error.stack || error.message);
+  });
+  context.on("console", (message) => {
+    if (["error", "warning"].includes(message.type())) messages.push(message);
+  });
+  t.after(() => {
+    for (const message of messages) {
+      const expected = allowances.get(message.page()) ?? [];
+      const index = expected.findIndex(
+        ({ url, error }) =>
+          message.type() === "error" &&
+          message.location().url === url &&
+          message.text().startsWith(error),
+      );
+      if (index >= 0) expected.splice(index, 1);
+      else errors.push(message.type() + ": " + message.text());
+    }
+    if (!errors.length) return;
+    if (t.passed === false) t.diagnostic(errors.join("\n"));
+    else assert.fail(errors.join("\n"));
+  });
+  return context.newPage();
+}
+
+async function capture(page, name) {
+  if (process.env.BW_SHOTS)
+    await page.screenshot({ path: join(process.env.BW_SHOTS, name + ".png") });
+pv-native-02w
+web02drawer
+web02drawer-chromium.log
+web02drawer-webkit.log
+web02drawerbuild.log
+web02final
+web02final-chromium.log
+web02final-webkit.log
+web02finalbuild.log
+web02guards
+web02guards-chromium.log
+web02guards-webkit.log
+web02guardsbuild.log
