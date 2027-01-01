@@ -232,7 +232,7 @@ struct Composer: View {
             }
             if state.canReview {
                 mode(.agent, draft)
-                mode(.inspect, draft)
+                if state.supportsInspect { mode(.inspect, draft) }
                 if let plan = state.actions.first(where: { $0.op == "compose" }) {
                     Button {
                         guard store.selection == place.id else { return }
@@ -245,7 +245,7 @@ struct Composer: View {
             }
             if state.canRequest {
                 mode(.request, draft)
-                mode(.requestInspect, draft)
+                if state.supportsInspect { mode(.requestInspect, draft) }
                 mode(.requestPlan, draft)
             }
             mode(.team, draft)

@@ -25,7 +25,8 @@ package struct CheckSuggestion: Identifiable, Equatable {
 package struct TurnReview: Identifiable {
     package let id: UInt64
     package let outcome: Activity
-    package let result, evidence: String
+    package let evidence: String
+    package let staticSufficient: Bool
     package let reports, drift: [String]
     package let staticOnly, failed, incomplete: Bool
     package let changeDirect, changeObserved: [ChangeItem]
@@ -171,15 +172,8 @@ package struct TurnReview: Identifiable {
         evidence = if summaries.contains(where: { $0.evidence == "tests" }) { "tests" }
             else if summaries.contains(where: { $0.evidence == "static" }) { "static" }
             else { "none" }
-        result = if summaries.isEmpty { "none" }
-            else if failed { "failed" }
-            else if summaries.contains(where: { $0.result == "unverified" }) { "unverified" }
-            else if staticOnly { "static_only" }
-            else if summaries.contains(where: { $0.result == "unsupported" }) { "unsupported" }
-            else if summaries.contains(where: { $0.result == "partial" }) { "partial" }
-            else if summaries.contains(where: { $0.result == "tested" }) { "tested" }
-            else if summaries.contains(where: { $0.result == "static" }) { "static" }
-            else { "none" }
+        let results = Set(summaries.map(\.result)).subtracting(["none"])
+        staticSufficient = !failed && !staticOnly && results == ["static"]
         let interrupted = machine.contains {
             $0.kind == "notice" && $0.text == "Verification was interrupted. This is the last complete answer."
         }

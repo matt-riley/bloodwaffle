@@ -9594,6 +9594,24 @@ test("read-only inspection masks schemas across all provider APIs and rejects fo
   }
 });
 
+test("a temporary no-edit instruction masks writes, edits and Bash at dispatch", async (t) => {
+  const offered = [];
+  const { call, done } = await agent(t, {
+    respond(body) {
+      offered.push(body.tools.map((tool) => tool.function.name));
+      return { text: "Explained." };
+    },
+  });
+  const { id } = await call("prompt", {
+    id: 2,
+    text: "Fix the login bug, but don't make any changes for now; explain the fix instead",
+  });
+  await done(id);
+  assert.ok(offered[0].includes("read"));
+  for (const name of ["write", "edit", "bash"])
+    assert.ok(!offered[0].includes(name), name);
+});
+
 test("templates, participant requests, no-edit cues and steer narrowing cannot widen read-only inspection", async (t) => {
   const offered = [];
   const { call, api, token, folder, done } = await agent(t, {
@@ -10264,7 +10282,10 @@ test("empty test runs stay incomplete alongside passing tests, and named configs
     .slice(before)
     .filter((ms) => /Verification reminder/.test(ms.at(-1).content));
   assert.equal(reminders.length, 1);
-  assert.match(reminders[0].at(-1).content, /eslint -c \.eslintrc\.json \./);
+  assert.match(
+    reminders[0].at(-1).content,
+    /npx --no --offline eslint -c \.eslintrc\.json \./,
+  );
 
   // 3. Edited tsconfig.build.json is NOT credited for tsc --noEmit and suggests -p tsconfig.build.json
   before = requests.length;

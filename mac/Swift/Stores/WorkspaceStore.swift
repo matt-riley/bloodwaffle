@@ -960,7 +960,7 @@ package final class WorkspaceStore {
     package var canInsertReference: Bool {
         guard canUseLocalFiles, !closed, !busy, !reviewingClose, !retryingSend, offline == nil, showChanges,
               let state = detail, state.canReview, state.current?.kind == "session", state.current?.running == false,
-              let draft, draft.audience == .agent else { return false }
+              let draft, draft.audience.isAgent else { return false }
         return draft.text.utf8.count < 65536
     }
 
