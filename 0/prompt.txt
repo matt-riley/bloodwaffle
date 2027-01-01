@@ -1,0 +1,216 @@
+[16] assistant: I’ll trace the search and dialog flows, then test keyboard navigation, focus, and what happens when results arrive out of order.
+
+[23] tool send_message call: {"target":"/root","message":"REDACTED"}
+
+[24] assistant: I found two ways to lose context. Enter can open a result from the previous query while a new search loads, and ⌘K can replace a form you’re editing. I’ll cover both in the browser tests using the project’s Playwright setup.
+
+[25] tool exec call: text((await tools.exec_command({cmd:`rg -n 'onkeydown|keydown|blur\\b|hidden\\b|\\.chosen' web/app.js; ls ~/.cache/ms-playwright ~/Library/Caches/ms-playwright; cat scripts/assets.mjs; sed -n '1,108p' src/views.blood; sed -n '1,136p' web/style.css; cat .github/workflows/release.yml | grep -E 'browser|BW_WEB'` })).output)
+
+[27] tool exec call: text(await tools.apply_patch(`*** Begin Patch
+*** Add File: tests/search.mjs
++import { test } from "node:test";
++import assert from "node:assert/strict";
++import * as pw from "playwright";
++import { setup } from "./fixture.mjs";
++const browserName = process.env.BW_BROWSER || "chromium";
++
++test("search keeps drafts safe and opens only the selected current result", async (t) => {
++  const { base, link } = await setup(t);
++  const browser = await pw[browserName].launch({ headless: true });
++  const p = await browser.newPage({ viewport: { width: 1024, height: 768 } });
++  const errors = [];
++  p.on("pageerror", (e) => errors.push(e.message));
++  p.setDefaultTimeout(6500);
++  try {
++    await p.goto(base + "/#owner=" + link);
++    const prompt = p.locator("#prompt");
++    await prompt.fill("Keep this draft");
++    await p.keyboard.press("Control+k");
++    const query = p.getByRole("combobox", { name: "Search", exact: true });
++    const selected = p.getByRole("option", { selected: true });
++    await selected.waitFor();
++    assert(await query.evaluate((el) => document.activeElement === el));
++    await p.keyboard.press("ArrowUp");
++    assert.match(await selected.innerText(), /Welcome/);
++    assert.equal(
++      await query.getAttribute("aria-activedescendant"),
++      await selected.getAttribute("id"),
++    );
++    await p.keyboard.press("ArrowDown");
++    assert.doesNotMatch(await selected.innerText(), /Welcome/);
++    await p.keyboard.press("Escape");
++    assert(await prompt.evaluate((el) => document.activeElement === el));
++    assert.equal(await prompt.inputValue(), "Keep this draft");
++
++    await p.getByRole("button", { name: "Settings", exact: true }).click();
++    const name = p.getByLabel("Display name");
++    await name.fill("Unsaved");
++    await p.keyboard.press("Control+k");
++    assert.equal(await name.inputValue(), "Unsaved");
++    await p.keyboard.press("Escape");
++
++    await p.setViewportSize({ width: 360, height: 690 });
++    await p.keyboard.press("Meta+k");
++    await selected.waitFor();
++    const delay = Promise.withResolvers();
++    await p.route("**/api", async (route) => {
++      const body = route.request().postDataJSON();
++      if (body.op === "search" && body.text === "no-match") await delay.promise;
++      await route.continue();
++    });
++    try {
++      await query.fill("no-match");
++      await query.press("Enter");
++      assert.equal(await selected.count(), 0);
++    } finally {
++      delay.resolve();
++    }
++    await p.getByText(/No results/).waitFor();
++    await query.fill("Welcome");
++    await selected.waitFor();
++    await query.press("Enter");
++    await p.locator("#document h1").waitFor();
++    assert.deepEqual(errors, []);
++  } finally {
++    await browser.close();
++  }
++});
+*** End Patch`))
+
+[28] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+{}
+
+[29] tool exec call: text(await tools.exec_command({cmd:`BW_WEB=web node --test tests/search.mjs`,yield_time_ms:1000}))
+
+[30] tool exec result: Script completed
+Wall time 0.4 seconds
+Output:
+
+{"chunk_id":"1263f0","wall_time_seconds":0,"exit_code":1,"original_token_count":176,"output":"✖ search keeps drafts safe and opens only the selected current result (4.212459ms)\nℹ tests 1\nℹ suites 0\nℹ pass 0\nℹ fail 1\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 289.209625\n\n✖ failing tests:\n\ntest at tests/search.mjs:7:1\n✖ search keeps drafts safe and opens only the selected current result (4.212459ms)\n  Error: listen EPERM: operation not permitted 127.0.0.1\n      at Server.setupListenHandle [as _listen2] (node:net:2369:21)\n      at listenInCluster (node:net:2505:12)\n      at node:net:2734:7\n      at process.processTicksAndRejections (node:internal/process/task_queues:90:21) {\n    code: 'EPERM',\n    errno: -1,\n    syscall: 'listen',\n    address: '127.0.0.1'\n  }\n"}
+
+[31] tool exec call: text(await tools.exec_command({cmd:`BW_WEB=web node --test tests/search.mjs`,yield_time_ms:1000,sandbox_permissions:"require_escalated",justification:"Can I run the local search regression test with the real server and Playwright? The sandbox blocked the test fixture’s loopback port."}))
+
+[32] tool exec result: Script completed
+Wall time 5.5 seconds
+Output:
+
+{"chunk_id":"57c838","wall_time_seconds":1.00209375,"session_id":68622,"original_token_count":0,"output":""}
+
+[33] tool exec call: text(await tools.write_stdin({session_id:68622,chars:""}))
+
+[34] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+{"chunk_id":"60c4a7","wall_time_seconds":0.000011208,"exit_code":1,"original_token_count":179,"output":"✖ search keeps drafts safe and opens only the selected current result (7156.513917ms)\nℹ tests 1\nℹ suites 0\nℹ pass 0\nℹ fail 1\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 7690.700917\n\n✖ failing tests:\n\ntest at tests/search.mjs:7:1\n✖ search keeps drafts safe and opens only the selected current result (7156.513917ms)\n  locator.waitFor: Timeout 6500ms exceeded.\n  Call log:\n  \u001b[2m  - waiting for getByRole('option', { selected: true }) to be visible\u001b[22m\n  \n      at TestContext.<anonymous> (/Users/mattriley/Documents/projects/personal/bloodwaffle/tests/search.mjs:21:20) {\n    name: 'TimeoutError',\n    log: [ \"  - waiting for getByRole('option', { selected: true }) to be visible\" ]\n  }\n"}
+
+[35] tool exec call: text(await tools.apply_patch(`*** Begin Patch
+*** Update File: web/app.js
+@@
+-function search() {
++function searchResult(r, index) {
++  const kind = r.kind === "project" ? "space" : r.kind;
++  return (
++    '<button type="button" class="row" role="option" tabindex="-1" aria-selected="false" id="result' +
++    index +
++    '" data-act="hit" data-id="' +
++    r.id +
++    "-" +
++    (r.event || 0) +
++    '">' +
++    icon(r.kind === "message" ? "chat" : itemIcon(r)) +
++    '<span class="user">' +
++    ell(r.name) +
++    '<small class="ellipsis">' +
++    esc(kind[0].toUpperCase() + kind.slice(1)) +
++    (r.snippet ? " · " + esc(r.snippet) : "") +
++    "</small></span></button>"
++  );
++}
++function search() {
+   dialog(
+     "Search",
+-    '<input aria-label="Search" id="query" placeholder="Find spaces, documents or messages…" autocomplete="off"><div class="menu" id="results"></div>',
++    '<input id="query" role="combobox" aria-label="Search" aria-controls="results" aria-autocomplete="list" aria-expanded="false" placeholder="Find spaces, documents or messages…" autocomplete="off">' +
++      '<div id="results" class="menu" role="listbox" aria-label="Search results" hidden></div>' +
++      '<div id="searchHint" class="small dim" role="status"></div>',
+   );
+   const query = $("#query"),
+-    results = $("#results");
+-  const querySearch = async () => {
+-    const text = query.value;
+-    const rows = await api("search", { text });
+-    if (query.value !== text) return;
+-    results.innerHTML =
+-      rows
+-        .map(
+-          (r) =>
+-            '<button type="button" data-act="hit" data-id="' +
+-            r.id +
+-            "-" +
+-            (r.event || 0) +
+-            '" class="row">' +
+-            icon(r.kind === "message" ? "chat" : itemIcon(r)) +
+-     <truncated omitted_approx_tokens="309" /> rows = await api("search", { text });
++      } catch (error) {
++        if (current()) hint.textContent = error.message;
++        return;
++      }
++      if (!current()) return;
++      if (!rows.length) {
++        hint.textContent = "No results. Try a shorter search.";
++        return;
++      }
++      results.innerHTML = rows.map(searchResult).join("");
++      results.hidden = false;
++      query.setAttribute("aria-expanded", "true");
++      select(results.firstElementChild);
++      const count = rows.length;
++      hint.textContent =
++        (count === 100 ? "First 100" : count) +
++        (count === 1 ? " result" : " results") +
++        " · ↑ ↓ to select · Enter to open";
++      if (openFirst && document.activeElement === query) active.click();
++    }, text ? 100 : 0);
+   };
+-  query.oninput = () => run(querySearch);
++  query.oninput = updateResults;
+   query.onkeydown = (e) => {
++    if (e.isComposing) return;
+     if (e.key === "Enter") {
+       e.preventDefault();
+-      results.querySelector("button")?.click();
++      if (active) active.click();
++      else openFirst = true;
++    } else if (active && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
++      e.preventDefault();
++      select(
++        e.key === "ArrowDown"
++          ? active.nextElementSibling || results.firstElementChild
++          : active.previousElementSibling || results.lastElementChild,
++      );
+     }
+   };
+-  run(querySearch);
++  updateResults();
+ }
+@@
+ document.addEventListener("keydown", (e) => {
+-  if (!state || app.hidden) return;
++  if (!state || app.hidden || e.defaultPrevented || e.isComposing) return;
+   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+     e.preventDefault();
+-    search();
++    if (!modal.open) search();
++    else $("#query")?.select();
+   }
+*** End Patch`))
+
+[36] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+{}
