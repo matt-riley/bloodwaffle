@@ -1,0 +1,620 @@
+[13] tool exec call: text(load("issue99"));text(load("issue100"));text(load("sh"));text(load("bsh"));text(load("patch"));text(load("native"));text(load("swiftbuild"));text(load("int"));text(load("replace"))
+
+[14] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+{"id":7368759549,"url":"https://github.com/matt-riley/bloodwaffle/issues/99","title":"Report incomplete searches and keep binary files from hiding unrelated changes","issue_number":99,"body":"[Review tracker](https://github.com/matt-riley/bloodwaffle/issues/66) · **P2** · Effort **M** · `G28` `G29` `G30`\n\nA missing text result can mean a binary, unsupported file, read failure or scan limit. Treating every skip the same can hide new files in drift reports or overstate search completeness.\n\n## Scope\n\nPreserve the reason for skipping a file. Separate known binary exclusions from incomplete coverage. Report counts or brief reasons in search and navigation. Leave unreadable ignore rules fail-closed. Add representative lexical false-positive fixtures.\n\n**Boundary and regression risk** — Keep all traversal, exclusion and cancellation limits. Avoid replacing the parser or extending the language list.\n\n**Dependencies** — Independent. Can start in parallel with the other workstreams.\n\n## Acceptance and verification\n\n- [ ] A tracked binary beside text files does not alone suppress detection of a genuinely new text file. Real truncation or read failures remain visible.\n- [ ] A limited sample never invents additions or deletions. An unreliable symbol result offers a text-search fallback.\n- [ ] Cover Git and non-Git fixtures, normal and shell samples, binary, large, ignored and unreadable content, simple Blood modifiers and JS call sites. Compare reported results with the fixture manifest.\n\n## Source at 5d204d7\n\n- [src/catalog.blood:40-58](https://github.com/matt-riley/bloodwaffle/blob/5d204d73e00189eae75249f25e06cd8226cccf36/src/catalog.blood#L40-L58)\n- [src/catalog.blood:89-95](https://github.com/matt-riley/bloodwaffle/blob/5d204d73e00189eae75249f25e06cd8226cccf36/src/catalo<truncated omitted_approx_tokens="1222" />t PATH=/Users/mattriley/.local/share/mise/installs/github-anomalyco-blood/0.0.23:$PATH; set -o pipefail; ('+cmd+') 2>&1 | grep -vE "^(blood: ignoring cache directory|mise WARN)"',{yield_time_ms:300,...params})
+async input=>text(await tools.apply_patch('*** Begin Patch\n'+input.trim().replace(/\*\*\* (Update|Add|Delete) File: /g,"*** $1 File: "+load("cwd")+"/")+'\n*** End Patch'))
+async (params={})=>eval(load('sh'))("node --test tests/native.mjs",{sandbox_permissions:'require_escalated',justification:'May I compile and run the native model settings integration tests against the isolated local server, model fixture and temporary account?',yield_time_ms:300,max_output_tokens:500,...params})
+async ()=>eval(load('sh'))("xcrun swift build --package-path mac/Swift --scratch-path build/ghostty --disable-automatic-resolution -c release --arch arm64 --product WaffleUI",{sandbox_permissions:'require_escalated',justification:'May I compile the Mac UI inside this isolated worktree using the pinned Swift dependencies to verify both settings and token usage menus?',yield_time_ms:300,max_output_tokens:500})
+async (pattern='',params={})=>eval(load('sh'))("node --test "+(pattern?"--test-name-pattern '"+pattern+"' ":"")+"tests/ci-server.mjs",{sandbox_permissions:'require_escalated',justification:'May I run #103’s integration tests against the isolated worktree? Disposable server and model fixtures need loopback sockets that the sandbox blocks.',yield_time_ms:300,...params})
+async (file,start,end,body)=>{const src=(await tools.exec_command({cmd:"cat "+file,workdir:load("cwd"),max_output_tokens:30000})).output;let i=src.indexOf(start),j=src.indexOf(end,i+1);if(i<0||j<0)throw Error([i,j]);let diff=src.slice(i,j).trimEnd().split('\n').map(l=>'-'+l).join('\n')+'\n'+body.trimEnd().split('\n').map(l=>'+'+l).join('\n');await eval(load("patch"))("*** Update File: "+file+"\n@@\n"+diff)}
+
+[15] tool exec call: await eval(load('sh'))("cat src/catalog.blood src/sampling.blood src/search.blood")
+
+[16] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+namespace bloodwaffle
+
+// Search, drift detection and verification use the same project boundary.
+// Never follow a symlink while walking or load an ignore file through one.
+const SCAN_FILE_BYTES: u64 = 1048576
+const SCAN_BYTES: u64 = 16777216
+const SCAN_FILES: u64 = 4096
+
+struct Catalog {
+    files: Vec<str> = []
+    folders: Vec<str> = []
+    partial: bool = false
+    visited: u64 = 0
+}
+
+fn secret_name(raw: str) -> bool {
+    let name = std.text.lower(raw)
+    if name.starts_with(".env.") && name != ".env.example" && name != ".env.sample" { return true }
+    if name.ends_with(".pem") || name.ends_with(".p12") || name.ends_with(".key") || name.ends_with(".pfx") { return true }
+    match name {
+        ".env" | ".ssh" | ".aws" | ".gnupg" | ".kube" | ".netrc" | ".npmrc" | ".pypirc" |
+        ".git-credentials" | "id_rsa" | "id_ed25519" | "id_dsa" | "id_ecdsa" | "credentials.json" |
+        "credentials" | "secrets.json" | "secrets.yaml" | "secrets.yml" | ".secrets" |
+        ".docker" | ".azure" | ".pgpass" | ".bloodwaffle-data" | "application_default_credentials.json" => true
+        _ => false
+    }
+}
+
+fn skip_entry(part: str) -> bool {
+    if secret_name(part) || part.contains("\n") || part.contains("\r") { return true }
+    match std.text.lower(part) {
+        ".git" | ".hg" | ".svn" | ".bloodwaffle" | ".cache" | "node_modules" | ".venv" |
+        "__pycache__" | ".next" | "target" | ".blood" | ".ds_store" => true
+        _ => false
+    }
+}
+
+fn inside_data(abs: str, dir: str) -> bool { abs == dir || abs.starts_with("$dir/") }
+
+fn read_ignore(mut ig: walk.Ignore, file: str, rel: str) -> bool needs { std.sys.Fs } {
+    let .Ok(raw) = try std.sys.Fs.read_regular_bounded_nofollow(file, 262144) else { return false }
+    let .Ok(text) = try raw.to_<truncated omitted_approx_tokens="4743" />ive: bool, wholeWord: bool, useRegex: bool }
+
+fn project_search(a: ReviewInput, query: ProjectQuery, cancelled: std.sync.Atomic<bool>) -> ProjectResults needs { Native, std.sys.Fs } fails { Problem } {
+    let root = a.base
+    if query.files {
+        let catalog = project_catalog(root, a.dir, cancelled)
+        let result = ProjectResults { partial: catalog.partial }
+        let bytes: u64 = 0
+        for path in catalog.files {
+            bytes += path.len()
+            if bytes > MIB { result.partial = true; break }
+            result.files.push(path.clone())
+        }
+        return result
+    }
+    let pattern = code_matcher(a.text, query.caseSensitive, query.wholeWord, query.useRegex)?
+    let catalog = project_catalog(root, a.dir, cancelled)
+    let out = ProjectResults { partial: catalog.partial }
+    let total: u64 = 0
+    for path in catalog.files {
+        if cancelled.load(.Relaxed) { break }
+        let .Some(source) = source_text(root, path, a.dir, EDIT_FILE_LIMIT) else { continue }
+        total += source.len()
+        if total > SCAN_BYTES { out.partial = true; break }
+        if !query.useRegex && !regex.is_match(pattern, source) { continue }
+        let lines = source.lines()
+        let hash = file_token("$root/$path", source)
+        for i in 0..lines.len() {
+            if cancelled.load(.Relaxed) { return out }
+            let .Some(span) = regex.find(pattern, lines[i]) else { continue }
+            if out.hits.len() >= 300 { out.partial = true; return out }
+            let from = if span.lo > 96 { lines[i].floor_char_boundary(span.lo - 96) } else { 0u64 }
+            let snippet = clip(lines[i][from..].trim(), 320)
+            out.hits.push(ProjectMatch { path: path.clone(), line: i + 1, start: span.lo, end: span.hi,
+                snippet, token: hash.clone() })
+        }
+    }
+    out
+}
+
+[17] tool exec call: await eval(load('sh'))("cat src/symbols.blood src/imports.blood; head -110 src/worker_barrier_tests.blood; rg -n 'ProjectResults|project-search|partial' mac/Swift/Models/ProjectNavigation.swift mac/Swift/Views/ProjectNavigator.swift web; rg -n 'maxBytes [<>]|EDIT_FILE_LIMIT:' src", {max_output_tokens:6000})
+
+[18] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+Warning: truncated output (original token count: 6611)
+Total output lines: 574
+
+namespace bloodwaffle
+
+// Source navigation is deliberately lexical. It works on incomplete code,
+// does not load compiler plugins and never needs to execute a project.
+@derive(Copy)
+struct SourceLex { block: u8 = 0, lua: bool = false, rust: bool = false, python: bool = false }
+
+fn source_lexer(lang: str) -> SourceLex {
+    SourceLex { lua: lang == "Lua", rust: lang == "Rust", python: lang == "Python" }
+}
+struct SourceRow {
+    words: Vec<str> = []
+    kind: str = ""
+    name: str = ""
+    module: str = ""
+    importing: bool = false
+}
+
+fn word_byte(b: u8) -> bool {
+    std.text.is_ascii_alnum(b) || b == 95 || b == 36 || b >= 128
+}
+
+fn lex_source(mut state: SourceLex, line: str) -> SourceRow {
+    let b: [u8] = line
+    let row = SourceRow {}
+    let i: u64 = 0
+    while i < b.len {
+        let ch = b[i]
+        let next = if i+1 < b.len { b[i+1] } else { 0u8 }
+        if state.python {
+            let triple = (ch == 34 || ch == 39) && next == ch && i+2 < b.len && b[i+2] == ch
+            if state.block != 0 {
+                if triple && state.block == ch { state.block = 0; i += 3 }
+                else if ch == 92 && i+1 < b.len { i += 2 }
+                else { i += 1 }
+                continue
+            }
+            if ch == 35 { break }
+            if triple { state.block = ch; i += 3; continue }
+        }
+        if state.block != 0 {
+            if (state.block == 1 && ch == 42 && next == 47) || (state.block == 2 && ch == 93 && next == 93) {
+                state.block = 0; i += 2
+            } else if state.block == 96 && ch == 96 { state.block = 0; i += 1 }
+            else { i += 1 }
+            continue
+        }
+        if !state.lua && !state.python && ch == 47 && next == 47 { break }
+ <truncated omitted_approx_tokens="5092" />  if shell { tick(mut rt, 6) }
+            let after = snapshot(rt, OWNER, id)?
+            assert after.events.len() == 1 && after.events[0].kind == "tool-error"
+            assert after.events[0].text.contains("disabled") && !std.json.encode(after).contains("private result")
+            assert !std.sys.Fs.exists("$root/project/proof.txt")?
+        }
+    }
+}
+mac/Swift/Views/ProjectNavigator.swift:58:    @State private var catalog: ProjectResults?
+mac/Swift/Views/ProjectNavigator.swift:62:    @State private var partial = false
+mac/Swift/Views/ProjectNavigator.swift:72:        var hit: ProjectResults.Hit?
+mac/Swift/Views/ProjectNavigator.swift:119:            if partial {
+mac/Swift/Views/ProjectNavigator.swift:184:        partial = false
+mac/Swift/Views/ProjectNavigator.swift:194:                    partial = catalog.partial
+mac/Swift/Views/ProjectNavigator.swift:201:                partial = result.partial
+mac/Swift/Models/ProjectNavigation.swift:16:struct ProjectResults: Decodable {
+mac/Swift/Models/ProjectNavigation.swift:23:    let partial: Bool
+mac/Swift/Models/ProjectNavigation.swift:124:    static func match(_ hit: ProjectResults.Hit, in text: String) -> SourceJump? {
+web/app.js:183:  if (next.partialRows) {
+web/app.js:193:  next.byId = new Map(next.partialRows ? state.byId : []);
+web/app.js:195:  if (next.partialRows) next.rows = Array.from(next.byId.values());
+web/app.js:587:  if (next.partialRows && state.work === next.work) return false;
+web/app.js:1456:  streamText(tail.querySelector(".body"), live.partial);
+src/model.blood:428:            if a.coding.maxLines < 100 || a.coding.maxLines > 100000 || a.coding.maxBytes < 4096 || a.coding.maxBytes > 10485760 {
+src/files.blood:3:const EDIT_FILE_LIMIT: u64 = 512 * 1024
+src/workers.blood:416:        if opts.coding.maxBytes < result.coding.maxBytes || opts.coding.maxLines < result.coding.maxLines {
+
+[19] tool exec call: await eval(load('sh'))(`sed -n '5112,5158p' /Users/mattriley/.local/share/mise/installs/github-anomalyco-blood/0.0.23/share/skill/std.sig; rg -n 'write_atomic|read_regular_bounded_nofollow|write_raw|read_regular_bounded|lstat\\(' /Users/mattriley/.local/share/mise/installs/github-anomalyco-blood/0.0.23/share/skill/std.sig | head -40; sed -n '100,220p' mac/Swift/Views/ProjectNavigator.swift; head -35 mac/Swift/Models/ProjectNavigation.swift; rg -n 'Settings \\{|struct Settings|fn drift_note|partial' src/drift.blood src/model.blood src/verification.blood; rg -n 'tracked binary|project-search|code_search|file_outline' tests/server.test.mjs | head -50`)
+
+[20] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+struct std.sync.WaitFlag { priv state: Atomic<u32>, priv wake: Atomic<u32>, priv line: Atomic<u64>, priv line_lock: Atomic<u32> }
+fn std.sync.WaitFlag.new() -> WaitFlag
+fn std.sync.WaitFlag.close(move f: WaitFlag)
+fn std.sync.WaitFlag.notify_all(f: WaitFlag)
+fn std.sync.WaitFlag.is_set(f: WaitFlag) -> bool
+fn std.sync.WaitFlag.wait_timeout(f: WaitFlag, timeout_ns: u64) -> bool
+fn std.sync.WaitFlag.wait_cancel(f: WaitFlag, timeout_ns: Option<u64>) -> bool
+shareable service std.sys.Clock default std.sys.Clock.Live
+fn std.sys.Clock.now() -> u64
+fn std.sys.Clock.wall() -> std.time.Timestamp
+fn std.sys.Clock.zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError }
+fn std.sys.Clock.sleep(d: std.time.Duration)
+struct std.sys.CTm { words: [i64; 7] }
+shareable extern service std.sys.SleepSys
+fn std.sys.SleepSys.usleep(us: i32) -> i32 = "usleep"
+fn std.sys.sleep_step_us(ns: u64, elapsed: u64) -> i32
+layer std.sys.Clock.Live: std.sys.Clock
+enum std.sys.IoKind { NotFound, Denied, Exists, NotDir, IsDir, Invalid, Other { code: i32 }, NotEmpty, TimedOut, BrokenPipe, UnexpectedEof, WouldBlock }
+fn std.sys.IoKind.message(kind: std.sys.IoKind) -> str
+impl std.Show for std.sys.IoKind
+struct std.sys.IoError { kind: std.sys.IoKind, path: str }
+impl std.Show for std.sys.IoError
+enum std.sys.StdinMode { Inherit, Null, Pipe }
+enum std.sys.Stream { Capture, Null, File { path: str, append: bool = false }, Inherit, MergeStdout }
+struct std.sys.SpawnOptions { stdin: std.sys.StdinMode, stdout: std.sys.Stream, stderr: std.sys.Stream, own_group: bool, reset_sigpipe: bool, detached: bool = false }
+struct std.sys.Command { program: str, args: std.Vec<str>, cwd: str, env: std.Option<std.Vec<str>> = std.Option.None, stdout: std.sys.Stream, stderr: std.sys.Stream, timeout_ns: u64, raw_win_args: std.Option<truncated omitted_approx_tokens="2392" />gate.edits.len() >= 256 { gate.partial = true; return }
+src/verification.blood:73:    if start.partial || now.partial { gate.partial = true }
+src/verification.blood:113:            gate.partial = true
+src/verification.blood:128:    let catalog = if opts.coding.read { project_catalog(opts.folder, dir) } else { Catalog { partial: true } }
+src/verification.blood:141:        if hash != "missing" && !catalog.partial && !catalog.files.contains(path) { continue }
+src/verification.blood:195:    if gate.partial || (catalog.partial && opts.coding.read) { report.push("\nPartial scan. Some changes or checks may be missing.") }
+src/drift.blood:43:// writes and partial reads have no matching complete result in the request.
+src/drift.blood:57:fn drift_note(mut observed: Vec<Observation>, baseline: Sample, opts: Settings, dir: str) -> str needs { Native, std.sys.Fs } {
+src/drift.blood:62:    let partial = false
+src/drift.blood:76:        partial = current.partial || baseline.partial
+src/drift.blood:86:    if partial { text.push(" The scan was partial.") }
+1249:    "code_search",
+1250:    "file_outline",
+1649:          { name: "code_search", args: { query: "WaffleBadge", context: 1 } },
+1651:            name: "code_search",
+1654:          { name: "file_outline", args: { path: "leak/site.json" } },
+1656:            name: "code_search",
+1687:    "code_search",
+1688:    "file_outline",
+1738:                name: "file_outline",
+1791:        ? { calls: [{ name: "code_search", args }] }
+2743:              { name: "code_search", args: { query: "sensitive line" } },
+2895:                name: "code_search",
+3085:  const index = { op: "project-search", kind: "files", folder: root, id: 2 };
+5299:                name: "code_search",
+7628:  assert(state.capabilities.includes("project-search"));
+7638:    op: "project-search",
+7696:  const search = await call("project-search", {
+
+[21] assistant: I found two places where a skipped file can mislead people. The drift checker treats every skipped file as a gap in its baseline, while searches can silently skip unreadable files. I’m adding fixtures that distinguish binary files from incomplete scans and check the reported file counts.
+
+[22] tool exec call: await eval(load('sh'))(`rg -n 'struct Settings|fn settings\\(|fn repeat|str.repeat|std.text.repeat|struct ReviewInput|fn code_file|std.sys.Stat \\{' src/ /Users/mattriley/.local/share/mise/installs/github-anomalyco-blood/0.0.23/share/skill/std.sig | head -40; sed -n '1620,1794p' tests/server.test.mjs; sed -n '3040,3148p' tests/server.test.mjs; sed -n '7615,7699p' tests/server.test.mjs; rg -n 'drift|uncommitted|external changes|binary' tests/{server.test,sampling.test}.mjs | head -50`)
+
+[23] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+/Users/mattriley/.local/share/mise/installs/github-anomalyco-blood/0.0.23/share/skill/std.sig:5262:struct std.sys.Stat { kind: std.sys.FileKind, len: u64, modified: std.time.Timestamp, inode: u64, inode_hi: u64 = 0, mode: u16 = 0u16, dev: u64 = 0u64, changed: std.time.Timestamp = std.time.Timestamp { ns: 0 }, pub nlink: u64 = 0 }
+/Users/mattriley/.local/share/mise/installs/github-anomalyco-blood/0.0.23/share/skill/std.sig:6603:fn std.text.repeat(s: str, n: u64) -> str
+src/checks.blood:3:fn code_file(path: str) -> bool {
+src/server_tests.blood:59:                for j in [2u64, i] { db.places[j].editions.push(Edition { version: 1, time: 1, text: std.text.repeat("A", size) }) }
+src/server_tests.blood:92:                let message = append_event(mut db, i, "message", OWNER, "Owner", std.text.repeat("A", size), 1)
+src/server_tests.blood:137:                let _ = append_event(mut db, i, "message", OWNER, "Owner", std.text.repeat("A", size), 1)
+src/server_tests.blood:183:                db.places[2].text = std.text.repeat("A", size)
+src/server_tests.blood:184:                let key = std.text.repeat("a", 64)
+src/server_tests.blood:185:                let device = std.text.repeat("b", 64)
+src/server_tests.blood:186:                let owner = std.text.repeat("c", 64)
+src/content_save.blood:69:                name: "Other", text: std.text.repeat("A", 150000) }, 2)?
+src/reviews.blood:5:struct ReviewInput {
+src/retention.blood:98:    let text = std.text.repeat("x", 262144)
+src/publication_tests.blood:177:                name: "Other", text: std.text.repeat("A", 150000) }, 2)?
+src/publication_tests.blood:265:                let token = std.text.repeat("A", 64)
+src/publication_tests.blood:350:            let old = LocalLink { digest: fingerprint(std.text.repeat<truncated omitted_approx_tokens="3326" />onst { dir, folder, call, token, api } = await agent(t);
+  const root = await realpath(join(folder, ".."));
+  const git = await repository(root);
+  await writeFile(join(root, ".env"), "private-marker");
+  await writeFile(join(dir, "note"), "private-marker");
+  git("add", ".env", "data/note");
+  git(
+    "-c",
+    "user.email=test@example.org",
+    "-c",
+    "user.name=Test",
+    "commit",
+    "-m",
+    "Nested files",
+  );
+  await writeFile(join(root, ".env"), "private-marker-2");
+  await writeFile(join(dir, "note"), "private-marker-2");
+  await call("defaults", { id: 2, folder: root });
+  const listing = await call("files", { id: 2 });
+  assert(!listing.files.some((f) => [".git", ".env", "data"].includes(f.name)));
+  const query = { id: 2, folder: root };
+  const search = await call("project-search", {
+    ...query,
+    kind: "text",
+    text: "private-marker",
+tests/server.test.mjs:1918:test("file drift survives restart, warns once and refuses stale edits until a fresh read", async (t) => {
+tests/server.test.mjs:2589:test("drift detects a checkout and unobserved project edits once, keeping filenames private", async (t) => {
+tests/server.test.mjs:2621:  const note = s.events.find((e) => e.kind === "drift")?.text || "";
+tests/server.test.mjs:3051:  await writeFile(join(folder, "binary"), Buffer.from([255, 0]));
+tests/server.test.mjs:3052:  await api(owner, { ...edit, name: "binary" }, 400);
+tests/server.test.mjs:3163:  assert(!second.events.some((e) => e.kind === "drift"));
+tests/server.test.mjs:3172:  const drift = (await done(id)).events.filter((e) => e.kind === "drift");
+tests/server.test.mjs:3173:  assert.equal(drift.length, 1);
+tests/server.test.mjs:3174:  assert.match(drift[0].text, /message\.txt/);
+tests/server.test.mjs:5754:test("legacy read flags preserve drift checks without granting replacement", async (t) => {
+
+[24] tool exec call: await eval(load('sh'))(`sed -n '2580,2645p' tests/server.test.mjs; sed -n '119,151p' src/workers.blood; head -50 src/reviews.blood; sed -n '53,118p' src/drift.blood; head -40 src/checks.blood; rg -n 'source_text\\(|symbol_rows\\(' src`)
+
+[25] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+  ])
+    assert.match(text, re);
+  assert(!s.events.some((e) => e.name === "bash"));
+  assert.match(
+    s.events.find((e) => e.kind === "verification").text,
+    /unverified/i,
+  );
+});
+
+test("drift detects a checkout and unobserved project edits once, keeping filenames private", async (t) => {
+  const { call, api, done, folder, requests } = await agent(t);
+  await repository(folder);
+  await writeFile(join(folder, ".gitignore"), "ignore.go\n");
+  const { id } = await call("prompt", { id: 2, text: "First turn" });
+  await done(id);
+  execFileSync(
+    "git",
+    [
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.org",
+      "commit",
+      "-qm",
+      "Next note",
+    ],
+    {
+      cwd: folder,
+      env: {
+        PATH: process.env.PATH,
+        HOME: folder,
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_CONFIG_NOSYSTEM: "1",
+      },
+    },
+  );
+  await writeFile(join(folder, "another.go"), "package test");
+  await writeFile(join(folder, "ignore.go"), "package hidden");
+  await writeFile(join(folder, ".env"), "local test");
+  await call("prompt", { id, text: "Second turn" });
+  const s = await done(id);
+  const note = s.events.find((e) => e.kind === "drift")?.text || "";
+  assert.match(note, /HEAD moved/);
+  assert.match(note, /another\.go/);
+  assert.doesNotMatch(note, /ignore\.go|\.env/);
+  assert.match(requests[1][0].content, /another\.go/);
+  const ticket = await call("invite", { id, role: 2 });
+  const guest = await api("", {
+    op: "join",
+    token: ticket.token,
+    name: "Friend",
+  });
+  assert(
+    !JSON.stringify(await api(guest.token, { op: "state", id })).includes(
+      "another.go",
+    ),
+  );
+  await call("prompt", { id, text: "Third turn" });
+  await done(id);
+  assert.doesNotMatch(req<truncated omitted_approx_tokens="1797" /> }
+    true
+src/imports.blood:86:        let .Some(body) = source_text(opts.folder, file, dir) else { continue }
+src/imports.blood:132:        let .Some(body) = source_text(opts.folder, file, dir) else { break }
+src/catalog.blood:89:fn source_text(root: str, rel: str, dir: str, limit: u64 = SCAN_FILE_BYTES) -> Option<str> needs { Native, std.sys.Fs } {
+src/symbols.blood:191:fn symbol_rows(query: SymbolQuery, file: str, body: str, mut results: Vec<str>) {
+src/symbols.blood:256:        let .Some(body) = source_text(opts.folder, file, dir) else { continue }
+src/symbols.blood:260:            symbol_rows(q, file, body, mut priority)
+src/symbols.blood:263:            symbol_rows(q, file, body, mut others)
+src/symbols.blood:286:        symbol_rows(query, file, source, mut hits)
+src/symbols.blood:291:        symbol_rows(query, file, source, mut hits)
+src/symbols.blood:295:        symbol_rows(query, file, source, mut hits)
+src/symbols.blood:304:    symbol_rows(query, "math.py", body, mut hits)
+src/symbols.blood:308:    symbol_rows(query, "math.py", body, mut hits)
+src/verification.blood:59:    let .Some(source) = source_text(opts.folder, manifest, dir) else { return "" }
+src/verification.blood:159:            if source_text(opts.folder, path, dir) is .Some(body) {
+src/search.blood:57:    let .Some(body) = source_text(opts.folder, path, dir) else { return "" }
+src/search.blood:153:        let .Some(s) = source_text(opts.folder, file, dir) else { continue }
+src/search.blood:199:            let .Some(s) = source_text(opts.folder, current, dir) else { fail conflict("File changed during search. Retry.") }
+src/search.blood:265:        let .Some(source) = source_text(root, path, a.dir, EDIT_FILE_LIMIT) else { continue }
+src/sampling.blood:43:        let .Some(body) = source_text(root, path, dir) else { result.partial = true; continue }
+
+[26] tool exec call: text(load("append"));await eval(load('sh'))(`rg -n 'struct Coding|fn repository|const repository|async function repository|fn parse_line\\(' src/ tests/server.test.mjs | head; head -42 src/imports.blood; rg -n 'struct Coding' -A18 src`)
+
+[27] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+async(file,data)=>eval(load('sh'))("cat >> "+file+" <<'BLOOD_END'\n"+data+"\nBLOOD_END")
+src/messages.blood:31:struct Coding {
+src/imports.blood:7:fn parse_line(mut state: SourceParser, line: str, lang: str) -> SourceRow {
+namespace bloodwaffle
+
+// Keep module navigation local to catalogued source. Re-export traversal
+// is bounded both by hops and by total input, including cyclic barrels.
+struct SourceParser { lexer: SourceLex, pending: Vec<str> = [], group: bool = false }
+
+fn parse_line(mut state: SourceParser, line: str, lang: str) -> SourceRow {
+    let input = line.clone()
+    if lang == "Go" {
+        let trimmed = line.trim()
+        if trimmed == "import (" || trimmed == "import(" { state.group = true; return SourceRow {} }
+        if state.group && trimmed == ")" { state.group = false; return SourceRow {} }
+        if state.group { input = "import $line" }
+    }
+    let row = lex_source(mut state.lexer, input)
+    if lang == "TypeScript" || lang == "JavaScript" || lang == "Rust" {
+        // A closing brace can end a local export without a semicolon. Only
+        // a following "from" (possibly after comments) continues the row.
+        if !state.pending.is_empty() && state.pending[0] == "export" &&
+            state.pending[state.pending.len()-1] == "}" && !row.words.is_empty() && row.words[0] != "from" {
+            state.pending.clear()
+        }
+        if !state.pending.is_empty() {
+            for token in row.words { state.pending.push(token.clone()) }
+            if state.pending.len() > 512 { state.pending.clear(); return SourceRow {} }
+            if row.module.is_empty() && !row.words.contains(";") { return SourceRow {} }
+            row.words = std.mem.take(mut state.pending)
+        } else if row.words.len() >= 2 && row.module.is_empty() && !row.words.contains(";") &&
+            (row.words[0] == "import" || row.words[0] == "use" || (row.words[0] == "export" && row.words[1] == "{")) &&
+            row.words.contains("{") && !row.words.contains("}") {
+            state.pending = row.words.clone()
+            return SourceRow {}
+        }
+    }
+    classify_source(mut row, lang)
+    row
+}
+
+fn rust_module(row: SourceRow, file: str) -> str {
+    let base = directory(file)
+    let w = row.words
+    let i: u64 = 0
+src/messages.blood:31:struct Coding {
+src/messages.blood-32-    own: bool = false
+src/messages.blood-33-    read: bool = true
+src/messages.blood-34-    write: bool = true
+src/messages.blood-35-    edit: bool = true
+src/messages.blood-36-    bash: bool = true
+src/messages.blood-37-    confirm: bool = false
+src/messages.blood-38-    maxBytes: u64 = 51200
+src/messages.blood-39-    maxLines: u64 = 2000
+src/messages.blood-40-}
+src/messages.blood-41-
+src/messages.blood-42-fn q(value: str) -> str { std.json.encode(value) }
+src/messages.blood-43-
+src/messages.blood-44-fn coding_enabled(coding: Coding, name: str) -> bool {
+src/messages.blood-45-    match name {
+src/messages.blood-46-        "read" | "repo_map" | "code_search" | "file_outline" | "find_definition" | "find_references" => coding.read
+src/messages.blood-47-        "write" => coding.write
+src/messages.blood-48-        "edit" => coding.edit
+src/messages.blood-49-        "bash" => coding.bash
+
+[28] tool exec call: await eval(load('sh'))(`rg -n 'export (async )?(const|function) repository' tests | head; head -78 tests/server.test.mjs; git log -3 --format="%h %s"; git status -sb`)
+
+[29] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+tests/fixture.mjs:10:export async function repository(folder) {
+import test from "node:test";
+import { createServer } from "node:net";
+import { once } from "node:events";
+import { createHash } from "node:crypto";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import {
+  chmod,
+  readFile,
+  realpath,
+  symlink,
+  writeFile,
+  stat,
+  mkdir,
+  rename,
+  link as hardlink,
+} from "node:fs/promises";
+import { join } from "node:path";
+import { agent, setup, until, repository } from "./fixture.mjs";
+
+test("Git review compares a mixed worktree with HEAD and shows committed patches", async (t) => {
+  const { link, api, folder } = await setup(t);
+  const { token: owner } = await api("", {
+    op: "join",
+    kind: "owner",
+    token: link,
+  });
+  const { token } = await api(owner, { op: "invite", id: 2, role: 3 });
+  const { token: guest, id: subject } = await api("", {
+    op: "join",
+    token,
+    name: "Editor",
+  });
+  const review = { op: "changes", id: 2 };
+  await api(guest, review, 403);
+  await repository(folder);
+  await api(owner, { op: "work", subject, flag: true });
+  assert.equal((await api(guest, review)).repository.root, "");
+  await api(
+    guest,
+    { ...review, folder: await realpath(folder), kind: "local" },
+    403,
+  );
+  const diff = await api(owner, { ...review, text: "note.txt" });
+  assert.equal(diff.history[0].subject, "First note");
+  assert.equal(diff.files.find((r) => r.path === "note.txt").status, "MM");
+  assert.match(diff.patch, /-Old line\n\+New line\n\+Another/);
+  const other = await api(owner, { ...review, text: "extra.txt" });
+  assert.match(other.patch, /\+Untracked/);
+  const commit = await api(owner, {
+    ...review,
+    name: diff.history[0].oid,
+    text: "note.txt",
+  });
+  assert.match(commit.patch, /\+Old line/);
+  assert.equal(
+    (await api(owner, { ...review, text: "../data/site.json" })).patch,
+    "",
+  );
+});
+
+test("folder-bound native review distinguishes the index, disk and HEAD without writing", async (t) => {
+  const { link, api, folder } = await setup(t);
+  const { token } = await api("", { op: "join", kind: "owner", token: link });
+  const root = await realpath(folder);
+  const query = { op: "changes", id: 2, text: "note.txt", folder: root };
+  await repository(folder);
+  const index = join(root, ".git", "index");
+  const bytes = await readFile(index);
+  const staged = await api(token, { ...query, kind: "staged" });
+  assert.equal(staged.repository.root, root);
+  assert.equal(staged.repository.gitDir, join(root, ".git"));
+  assert.equal(staged.repository.branch, "main");
+  assert.equal(staged.repository.head, staged.history[0].oid);
+  assert.equal(
+    staged.repository.index,
+    createHash("sha256").update(bytes).digest("hex"),
+  );
+a8f87a6 test: gate Git, search and shell delivery on completed worker results
+b518d1b fix: preserve provider defaults and overrides and offer an explicit connection check
+2a82c4d Merge commit 'c44d36f' into fix/model-stream-boundaries
+## fix/model-stream-boundaries...origin/main [ahead 31, behind 2]
+?? node_modules
+
+[30] tool exec call: store("int",load("int").replace("#103’s","#99’s"));store("native",load("native").replace("model settings","project search"));store("swiftbuild",load("swiftbuild").replace("both settings and token usage menus","the project navigation partial result notices"))
+await eval(load('patch'))(`*** Update File: tests/server.test.mjs
+@@
+ test("drift detects a checkout and unobserved project edits once, keeping filenames private", async (t) => {
+   const { call, api, done, folder, requests } = await agent(t);
+-  await repository(folder);
++  const git = await repository(folder);
++  await writeFile(join(folder, "asset.bin"), Buffer.from([255, 0]));
++  git("add", "asset.bin");
+@@
+-  assert.doesNotMatch(note, /ignore\\.go|\\.env/);
++  assert.doesNotMatch(note, /ignore\\.go|\\.env|partial/);
+@@
+-  const { hits, partial } = await api(token, search);
++  const { hits, partial, skipped } = await api(token, search);
+   assert.equal(partial, false);
++  assert.match(skipped, /1 binary/);
+@@
+   const many = await api(token, search);
+   assert.equal(many.hits.length, 300);
+   assert.equal(many.partial, true);
++  await writeFile(file, "Needle\\n");
++  await writeFile(join(folder, "too-big.ts"), "Needle".repeat(90000));
++  await writeFile(join(folder, "bad.ts"), Buffer.from([255]));
++  const limited = await api(token, search);
++  assert.deepEqual(limited.hits.map((hit) => hit.path), [name]);
++  assert.equal(limited.partial, true);
++  assert.match(limited.skipped, /1 binary/);
++  assert.match(limited.skipped, /1 oversized/);
++  assert.match(limited.skipped, /1 unsupported encoding/);
+ });`)
+await eval(load("int"))("drift detects a checkout|native project navigation")
+
+>>> TRANSCRIPT END
+
+Reviewed Codex session id: 01a2c3dc-ee1c-7b33-9e26-4f3e861794c3
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "node --test --test-name-pattern 'drift detects a checkout|native project navigation' tests/ci-server.mjs"
+  ],
+  "cwd": "/private/tmp/bw66.PVOkSk/streams",
+  "environment_id": "local",
+  "justification": "May I run #99’s integration tests against the isolated worktree? Disposable server and model fixtures need loopback sockets that the sandbox blocks.",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
