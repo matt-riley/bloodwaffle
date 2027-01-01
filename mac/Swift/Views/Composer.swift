@@ -71,7 +71,7 @@ struct Composer: View {
                 }
                 if !suggestions.items.isEmpty { choices }
                 if suggestions.capped {
-                    Text("First 100 project entries. Others are not listed.")
+                    Text("First 100 project entries. Others may not be listed.")
                         .font(textSize.metadata).foregroundStyle(Reading.secondary)
                 }
             }

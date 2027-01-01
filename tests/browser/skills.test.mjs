@@ -2,7 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { mkdir, rm, writeFile } from "node:fs/promises";
-import { browserToken, click, ownerPage } from "./helpers.mjs";
+import { repository, until } from "../fixture.mjs";
+import { browserToken, btn, click, ownerPage } from "./helpers.mjs";
 
 async function projectPage(t, { templates = [], skills = [] }) {
   const fixture = await ownerPage(t);
@@ -168,4 +169,50 @@ test("stale suggestions clear on revoked trust, missing files and navigation wit
   await page.locator("#document h2").waitFor();
   assert.equal(await menu.isVisible(), false);
   assert.equal(requests.length, 1);
+});
+
+test("Inspect offers suggestions, project files and diff references without leaving Inspect", async (t) => {
+  const { input, page, folder, requests } = await projectPage(t, {
+    templates: ["review"],
+    skills: ["check"],
+  });
+  await repository(folder);
+  const sent = [];
+  page.on("request", (r) => {
+    if (!r.url().endsWith("/api")) return;
+    const body = r.postDataJSON();
+    if (body.op === "prompt") sent.push(body);
+  });
+  await click(page, "Ask agent");
+  await click(page, "Inspect · Read-only");
+  const option = page.getByRole("option");
+  await input.fill("@che");
+  await option.waitFor();
+  await input.press("Enter");
+  assert.equal(await input.inputValue(), "@check ");
+  await input.fill("/rev");
+  await option.waitFor();
+  await input.press("Enter");
+  assert.equal(await input.inputValue(), "/review ");
+  await btn(page, "Inspect").waitFor();
+
+  await click(page, "Files");
+  await click(page, "note.txt");
+  await click(page, "Attach to prompt");
+  await page.locator("#attachment button").waitFor();
+  await btn(page, "Inspect").waitFor();
+  await click(page, "Files");
+  await click(page, "Changes");
+  const panel = page.locator("#panel");
+  await panel.locator('[data-act="patch"][data-id="note.txt"]').click();
+  await panel.getByRole("button", { name: /\+Another/ }).click();
+  await click(panel, "Insert reference");
+  await until(async () => (await input.inputValue()).includes("note.txt"));
+  await btn(page, "Inspect").waitFor();
+  await input.press("Enter");
+  await page.locator(".entry.assistant").waitFor();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].purpose, "inspect");
+  assert.equal(sent[0].files.length, 1);
+  assert.match(JSON.stringify(requests[0]), /Read-only inspection mode/);
 });
