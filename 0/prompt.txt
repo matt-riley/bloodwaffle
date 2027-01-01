@@ -1,0 +1,71 @@
+[277] tool exec call: await eval(load('sh'))(`python3 - <<'PY'
+import json
+for g in [282,308,342]:
+ for pr in json.load(open('../gate-%d.json'%g)):
+  if any(c.get('conclusion') not in ('SUCCESS','SKIPPED','NEUTRAL') for c in pr['statusCheckRollup']): print(pr['number'], [(c.get('name'),c.get('conclusion')) for c in pr['statusCheckRollup'] if c.get('conclusion')!='SUCCESS'])
+PY
+rg -n 'CANCELLED|SKIPPED|conclusion|states\\b' ../gate.py |head -15; rg -n '^### \\[' ../141 |tail -2`)
+
+[278] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+323 [('Scan Blood sources, dependencies and workflows', 'CANCELLED'), ('Verify the requested release before checking out the tag', 'SKIPPED'), ('Verify the requested release before checking out the tag', 'SKIPPED'), ('Select Mac checks for this pull request', 'CANCELLED'), ('Build and test linux_amd64', 'CANCELLED'), ('Build and test linux_arm64', 'CANCELLED'), ('Verify Docker Compose', 'CANCELLED'), ('Build and test darwin_${{ matrix.arch }}', 'CANCELLED'), ('Test the web client in ${{ matrix.browser }}', 'CANCELLED'), ('release-please', 'SKIPPED'), ('release-please', 'SKIPPED'), ('Verify the draft and resolve the signing policy', 'CANCELLED'), ('Verify the draft and resolve the signing policy', 'SKIPPED'), ('Sign and notarise the Mac archive', 'CANCELLED'), ('Sign and notarise the Mac archive', 'SKIPPED'), ('Launch signed ${{ matrix.arch }} download', 'CANCELLED'), ('Launch signed ${{ matrix.arch }} download', 'SKIPPED'), ('Verify and publish the tagged draft', 'CANCELLED'), ('Verify and publish the tagged draft', 'SKIPPED'), ('Wait for the dispatched rebuild or tap update', 'CANCELLED'), ('Wait for the dispatched rebuild or tap update', 'SKIPPED'), ('Verify publication and report unresolved drafts', 'CANCELLED'), ('Verify publication and report unresolved drafts', 'SKIPPED')]
+350 [('Verify the requested release before checking out the tag', 'SKIPPED'), ('Verify the requested release before checking out the tag', 'SKIPPED'), ('Build and test linux_amd64', 'CANCELLED'), ('Build and test linux_arm64', 'CANCELLED'), ('Verify Docker Compose', 'CANCELLED'), ('Build and test darwin_arm64', 'CANCELLED'), ('Test the web client in ${{ matrix.browser }}', 'CANCELLED'), ('release-please', 'SKIPPED'), ('release-please', 'SKIPPED'), ('Verify the draft and resolve the signing policy', 'CANCELLED'), ('Verify the draft and resolve the s<truncated omitted_approx_tokens="327" /> the Mac archive', 'CANCELLED'), ('Sign and notarise the Mac archive', 'SKIPPED'), ('Launch signed ${{ matrix.arch }} download', 'CANCELLED'), ('Launch signed ${{ matrix.arch }} download', 'SKIPPED'), ('Verify and publish the tagged draft', 'CANCELLED'), ('Verify and publish the tagged draft', 'SKIPPED'), ('Wait for the dispatched rebuild or tap update', 'CANCELLED'), ('Wait for the dispatched rebuild or tap update', 'SKIPPED'), ('Verify publication and report unresolved drafts', 'CANCELLED'), ('Verify publication and report unresolved drafts', 'SKIPPED')]
+19:            status=check.get('conclusion') or check.get('state') or check.get('status','UNKNOWN')
+22:            if status=='SKIPPED':skipped.append(name)
+24:            elif status=='CANCELLED':old.append((name,job))
+32:                mac=next(check for check in r['statusCheckRollup'] if check.get('name')=='Build and test darwin_arm64' and check.get('conclusion')=='SUCCESS')
+36:                    meta.write_text(read('gh','api','repos/matt-riley/bloodwaffle/actions/jobs/'+job,'--jq','{conclusion, head_sha, steps: [.steps[] | select(.conclusion=="success") | .name]}'))
+38:                if data['head_sha']!=tracked or data['conclusion']!='success': raise SystemExit('Recheck Mac result: '+job)
+47:            # Verify each replacement by run, head and conclusion.
+56:                meta=json.loads(read('gh','api','repos/matt-riley/bloodwaffle/actions/runs/'+str(newest),'--jq','{head_sha,conclusion,event,name}'))
+57:                if meta['conclusion']!='success' or meta['head_sha']!=tracked or meta['name']!=name or meta['event']!='pull_request':
+60:                if check.get('conclusion')!='CANCELLED':continue
+139:### [UI/UX 07 — Personality and finishing details](https://github.com/matt-riley/bloodwaffle/milestone/17)
+148:### [UI/UX 08 — Verification and final design review](https://github.com/matt-riley/bloodwaffle/milestone/18)
+
+[279] tool exec call: await eval(load('tmpReplace'))('../reconcile.py',['        ensure(all(c.get("conclusion") in ("SUCCESS","SKIPPED","NEUTRAL") for c in pr["statusCheckRollup"]),pr[\'number\'])',`        # The merge gate already required newer successful workflows for superseded runs.
+        runs={}
+        for c in pr['statusCheckRollup']:
+            run_id=int(c['detailsUrl'].split('/runs/')[1].split('/')[0])
+            runs.setdefault(c['workflowName'],{}).setdefault(run_id,[]).append(c['conclusion'])
+        ensure(all(all(x in ('SUCCESS','SKIPPED','NEUTRAL') for x in group[max(group)]) for group in runs.values()),"Check "+str(pr['number']))`])
+await eval(load("reconcile"))("01,02,03")
+await eval(load('sh'))(`tail -8 ../reconcile-01,02,03-false.log; git diff --cached --check; git status --short|head -6; grep -m1 workflowName ../gate-282.json; sed -n '41,60p' ../gate.py |cut -c1-144`)
+
+>>> TRANSCRIPT DELTA END
+
+Reviewed Codex session id: 01a2c732-e54e-7422-b2ba-5a56941d9634
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following next action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "python3 ../reconcile.py 01,02,03 > ../reconcile-01,02,03-false.log 2>&1; ok=$?; tail -12 ../reconcile-01,02,03-false.log|cut -c1-144; exit $ok"
+  ],
+  "cwd": "/private/tmp/bw141/layers",
+  "environment_id": "local",
+  "justification": "May I access GitHub and manage the requested Bloodwaffle PR stacks and CI?",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
