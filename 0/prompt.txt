@@ -1,0 +1,149 @@
+[137] tool exec call: await eval(load('poll'))(69163,{max_output_tokens:250});await eval(load('wd'))('macreviews',`head -35 ${load('macskills')}/appkit-interop/references/representables.md; rg -n 'EditorTextView\\(' mac/Swift/Views | head -15; rg -n 'func highlight|func applyJump|var lastJump' mac/Swift/Views/EditorTextView.swift; rg '^(ok|error|fail|FAILED|npm)' ../checksfiles.log | tail -10`)
+
+[138] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+[0,"true\nfalse\ntrue\nfalse\nfalse\n"]
+# Representables
+
+## Intent
+
+Use this when wrapping an AppKit control or controller for a SwiftUI macOS app.
+
+## Choose the wrapper type
+
+- Use `NSViewRepresentable` for a view-level bridge such as `NSTextView`, `NSScrollView`, or a custom AppKit control.
+- Use `NSViewControllerRepresentable` when you need controller lifecycle, delegate coordination, or AppKit presentation logic.
+
+## Skeleton
+
+```swift
+struct LegacyTextView: NSViewRepresentable {
+  @Binding var text: String
+
+  func makeCoordinator() -> Coordinator {
+    Coordinator(text: $text)
+  }
+
+  func makeNSView(context: Context) -> NSScrollView {
+    let scrollView = NSScrollView()
+    let textView = NSTextView()
+    textView.delegate = context.coordinator
+    scrollView.documentView = textView
+    return scrollView
+  }
+
+  func updateNSView(_ nsView: NSScrollView, context: Context) {
+    guard let textView = nsView.documentView as? NSTextView else { return }
+    if textView.string != text {
+      textView.string = text
+    }
+  }
+mac/Swift/Views/DocumentEditor.swift:88:                        EditorTextView(text: $draft.text, vim: vim, mode: $mode,
+mac/Swift/Views/ProjectBrowser.swift:257:                    EditorTextView(text: .constant(text), vim: false, mode: .constant(""),
+mac/Swift/Views/ProjectFileEditor.swift:164:                    EditorTextView(text: .constant(latest.text), vim: false, mode: .constant(""),
+mac/Swift/Views/WidgetView.swift:26:        EditorTextView(text: .constant(text), vim: false, mode: .constant(""), focusOnOpen: false,
+mac/Swift/Views/MergeReview.swift:155:                EditorTextView(text: .constant(text), vim: false, mode: .constant(""),
+mac/Swift/Views/MergeReview.swift:175:            EditorTextView(text: .constant(preview.text), vim: false, mode: .constant(""),
+197:    private var lastJump: UUID?
+209:    func applyJump(_ jump: SourceJump, focus: Bool = true) {
+247:    func highlight(debounce: Bool = false) {
+ok listed=0 picked=80 executed=80 passed=80 failed=0 skipped=0 refused=0
+
+[139] tool send_message call: {"target":"durability","message":"REDACTED"}
+
+[140] tool exec call: await eval(load('ap'))('macreviews',String.raw`*** Update File: mac/Swift/Models/ThreeWayMerge.swift
+@@
+     struct Change: Identifiable, Sendable {
+         let id: Int
++        let jumpID = UUID()
+         let line: Int
+@@
+         fileprivate let preceding: String
++        fileprivate let separator: String
+@@
+-                mine + (mine.isEmpty || disk.isEmpty || mine.utf8.last == 10 ? "" : "\n") + disk
++                mine + (mine.isEmpty || disk.isEmpty || mine.utf8.last == 10 ? "" : separator) + disk
+@@
+     init(base: String, mine: String, disk: String) {
++        // Only an unterminated final local line needs a separator. Match
++        // its nearest line break, including in buffers with mixed endings.
++        func lastBreak(_ text: String) -> String? {
++            let bytes = text.utf8
++            guard let lf = bytes.lastIndex(of: 10) else { return nil }
++            return lf != bytes.startIndex && bytes[bytes.index(before: lf)] == 13 ? "\r\n" : "\n"
++        }
++        let separator = lastBreak(mine) ?? lastBreak(base) ?? lastBreak(disk) ?? "\n"
+         let source = Self.lines(base)
+@@
+-                                 diskRange: nextRange(theirs, &diskOffset), automatic: automatic, preceding: preceding))
++                                 diskRange: nextRange(theirs, &diskOffset), automatic: automatic,
++                                 preceding: preceding, separator: separator))
+*** Update File: mac/Swift/Models/ProjectNavigation.swift
+@@
+ struct SourceJump {
+-    let id = UUID()
++    let id: UUID
+     let range: NSRange
++
++    init(range: NSRange, id: UUID = UUID()) {
++        self.range = range
++        self.id = id
++    }
+*** Update File: mac/Swift/Views/MergeReview.swift
+@@
+-                    comparison(plan.changes[index])
++                    comparison(plan.changes[index])
+@@
+-                      <truncated omitted_approx_tokens="243" />focusOnJump: false)
+@@
+-    private func preview(_ plan: ThreeWayMerge) -> some View {
++    private func preview(_ plan: ThreeWayMerge, jumpID: UUID) -> some View {
+@@
+-                           jump: SourceJump(range: preview.range), focusOnJump: false)
+-                .id(choices)
++                           jump: SourceJump(range: preview.range, id: jumpID), focusOnJump: false)
+*** Update File: mac/Swift/Views/EditorTextView.swift
+@@
+         view.isEditable = !readOnly && enabled
+         if view.vim != vim { view.setVim(vim, focus: true) }
++        if readOnly { view.updatePreview(text, in: scroll) }
+         view.navigate(to: jump, focus: focusOnJump)
+@@
+ final class WorkspaceTextView: NSTextView {
+     private var lastJump: UUID?
+ 
++    // Keep the user's viewport while changing a resolution. Navigating to
++    // a different hunk still selects and centres it via its own jump ID.
++    func updatePreview(_ text: String, in scroll: NSScrollView) {
++        guard !string.utf8.elementsEqual(text.utf8) else { return }
++        let clip = scroll.contentView
++        let origin = clip.bounds.origin
++        string = text
++        highlight()
++        if let textContainer { layoutManager?.ensureLayout(for: textContainer) }
++        clip.scroll(to: clip.constrainBoundsRect(NSRect(origin: origin, size: clip.bounds.size)).origin)
++        scroll.reflectScrolledClipView(clip)
++    }
++
+*** Update File: tests/FileWatching.swift
+@@
+         let current = editor.active
++        // The watcher starts with its own authenticated read. Isolate the
++        // successful Apply here from the superseded-read case tested above.
++        current.watch(nil)
+         let buffer = current.surface.view
+@@
+         await current.save(reopened)
+         buffer.undo(nil)
++        current.watch(reopened)
+         try write("concurrent edit\n")`)
+await eval(load('macred'))()
+
+[141] tool exec result: Script completed
+Wall time 0.8 seconds
+Output:
+
+{}
+{"chunk_id":"4672e3","wall_time_seconds":0.252768792,"session_id":56736,"original_token_count":100,"output":"mise WARN  tracking config: failed to ln -sf /private/tmp/bw66.PVOkSk/macreviews/mise.toml /Users/mattriley/.local/state/mise/tracked-configs/21a45a29259311de: Operation not permitted (os error 1)\nmise WARN  tracking config: failed to ln -sf /private/tmp/bw66.PVOkSk/macreviews/package.json /Users/mattriley/.local/state/mise/tracked-configs/e2381e2f236c8b40: Operation not permitted (os error 1)\n"}
