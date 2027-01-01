@@ -5505,15 +5505,15 @@ function shortcutReference() {
   function group(title, rows) {
     groups.push(
       "<section><h3>" +
-        title +
+        esc(title) +
         "</h3><dl>" +
         rows
           .map(
             ([label, keys]) =>
               "<div><dt>" +
-              label +
+              esc(label) +
               "</dt><dd><kbd>" +
-              keys +
+              esc(keys) +
               "</kbd></dd></div>",
           )
           .join("") +

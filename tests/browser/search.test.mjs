@@ -600,6 +600,39 @@ test("keyboard help opens from the workspace and command search and returns to t
   assert.equal(await prompt.inputValue(), "My draft");
 });
 
+test("keyboard help preserves literal action names on open and refresh", async (t) => {
+  const { page } = await ownerPage(t);
+  const send = page.locator("#sendActions [type=submit]");
+  const help = page.getByRole("dialog", { name: "Keyboard shortcuts" });
+  const setLabel = (label) =>
+    send.evaluate(
+      (button, text) => button.setAttribute("aria-label", text),
+      label,
+    );
+  const readLabel = async (prefix) => {
+    const term = help.locator("dt").filter({ hasText: prefix });
+    await term.waitFor();
+    return term.evaluate((el) => [el.textContent, el.childElementCount]);
+  };
+
+  const initial = "Send <draft> & review";
+  const updated = "Queue <b>next</b> &amp; later";
+  await setLabel(initial);
+  await click(page, "Keyboard shortcuts");
+  const opened = await readLabel("Send");
+
+  await setLabel(updated);
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  const refreshed = await readLabel("Queue");
+  assert.deepEqual(
+    [opened, refreshed],
+    [
+      [initial, 0],
+      [updated, 0],
+    ],
+  );
+});
+
 test("workspace keys respect modifiers, repeat, IME, suggestions and menus", async (t) => {
   const { page, requests } = await ownerPage(t);
   const prompt = page.locator("#prompt");
