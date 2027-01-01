@@ -1,0 +1,55 @@
+[106] tool exec call: await eval(load("addtest"))(`test("the prompt reflows without losing text or selection as review changes its width", async t=>{
+  const {page}=await ownerPage(t);
+  await page.setViewportSize({width:1280,height:800});
+  const field=page.locator("#prompt");
+  const text="Compare these notes. ".repeat(18);
+  await field.fill(text);
+  await field.evaluate(el=>el.setSelectionRange(8,19));
+  const read=()=>field.evaluate(async el=>{
+    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    return {text:el.value,start:el.selectionStart,end:el.selectionEnd,height:el.clientHeight};
+  });
+  const wide=await read();
+  await click(page,"Files");
+  await btn(page,"Upload here").waitFor();
+  const narrow=await read();
+  assert.ok(narrow.height>wide.height,"the draft grows when the review pane opens");
+  await click(page,"Close panel");
+  await page.locator("#panel").waitFor({state:"hidden"});
+  assert.deepEqual(await read(),{text,start:8,end:19,height:wide.height});
+});`)
+await eval(load('focused'))("the prompt reflows","reflow03red")
+
+>>> TRANSCRIPT DELTA END
+
+Reviewed Codex session id: 01a2c732-e54e-7422-b2ba-5a56941d9634
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following next action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "export BW_WEB=\"$PWD/web\" BW_BINARY=\"$PWD/bloodwaffle\"; for engine in chromium webkit; do BW_BROWSER=$engine node --test --test-name-pattern='the prompt reflows' tests/browser.mjs > ../reflow03red-$engine.log 2>&1 & done; wait"
+  ],
+  "cwd": "/private/tmp/bw141/layers",
+  "environment_id": "local",
+  "justification": "May I use the local Blood and Swift caches, run disposable loopback test servers and launch the test browsers for this stack?",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
