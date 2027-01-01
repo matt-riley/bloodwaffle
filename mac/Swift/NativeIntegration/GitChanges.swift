@@ -26,6 +26,8 @@ extension NativeIntegration {
         precondition(store.insertReference(reference))
         precondition(store.draft?.text == "Discuss this\nnote.txt:2 (On disk)" && store.draft?.audience == .agent)
         precondition(store.commitMessage == "Prepare a commit" && store.showChanges)
+        store.draft?.audience = .inspect
+        precondition(store.insertReference(reference) && store.draft?.audience == .inspect)
         store.draft?.audience = .team
         precondition(!store.insertReference(reference))
         store.discardComposer()
