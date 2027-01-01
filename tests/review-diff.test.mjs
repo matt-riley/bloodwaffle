@@ -586,6 +586,7 @@ test("a retried review keeps its activation and cannot be changed into another r
   const capable = {
     ...request,
     jevClient: true,
+    jevStamp: "reviewed-policy",
     requestId: "review-request-3",
   };
   const inspected = await fx.call("prompt", capable);
@@ -597,6 +598,8 @@ test("a retried review keeps its activation and cannot be changed into another r
   assert.equal((await fx.call("prompt", capable)).id, inspected.id);
   await fx.apiCall(fx.token, { ...capable, review: undefined }, 409);
   await fx.apiCall(fx.token, { ...capable, jevClient: false }, 409);
+  await fx.apiCall(fx.token, { ...capable, jevStamp: "different-policy" }, 409);
+  await fx.apiCall(fx.token, { ...capable, jevOptOut: true }, 409);
   assert.equal((await fx.call("prompt", request)).id, first.id);
   await fx.apiCall(fx.token, { ...request, review: undefined }, 409);
   await fx.apiCall(fx.token, { ...request, decisions: false }, 409);

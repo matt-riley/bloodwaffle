@@ -461,7 +461,8 @@ private struct EntryView: View {
                 }
             }
             if (entry.isPrompt || entry.kind == "jev") && !entry.detail.isEmpty {
-                Text(entry.detail).font(textSize.metadata).foregroundStyle(Reading.secondary)
+                Text(verbatim: (entry.kind == "jev" ? "Advisory · " : "") + entry.detail)
+                    .font(textSize.metadata).foregroundStyle(Reading.secondary)
             }
         }
         .contextMenu {

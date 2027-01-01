@@ -37,6 +37,25 @@ State can be text, an object or an array. Use 1–8 independent questions with u
 
 Limits are 32 KiB of outbound JSON, 64 KiB of response, 15 seconds and one direct batch per turn. Local checks reject suspected credentials, protected paths, unsupported shapes and oversize inputs. Review everything yourself too. Request bytes are transient. The existing session retains the advisory result and usage under its event retention policy. Search and guest views exclude judgement events. An interrupted attempt keeps its possible charge and unknown usage. Restart never retries it.
 
+## Owner permissions and optional judgements
+
+Direct questions, reviewed specialist actions and each automatic category have independent grants. Every permission starts off. A grant belongs to the reviewed trusted project, directory identity, credential, destination, model and data contract. Saving a stale settings form cannot restore revoked access. Other projects using the same folder get no permission. A participant with machine access can skip automatic judgements for a turn. Only the owner can expand the project policy.
+
+The first delivery ships direct questions. The following specialist and automatic consumers stay unavailable until their separate rollout in Agent 04B. Disabled controls show which features the server supports. The deterministic test build simulates these four version 1 contracts.
+
+| Category | Disclosure shown by the server |
+| --- | --- |
+| Skill ranking | When matching skills, send up to 1024 bytes of your task and 2–30 skill names and descriptions. Ask which fits best. |
+| Failure triage | After a failed local check, send its family, exit category, revision status and up to 2000 bytes of diagnostic text. Ask for the likely cause. |
+| Completion claims | When checking a completion claim, send up to 2048 bytes of the passage and its evidence status. Ask about a pass, a verification gap and remote success. |
+| Context ranking | When selecting context, send up to 1024 bytes of your task and 2–8 observation IDs and descriptions. Ask which observations are relevant. |
+
+Candidate descriptions are limited to 256 bytes each. The server supplies fixed questions. Attachments, shared requests, plans, slash commands, legacy clients and stale policies cannot start automation. Later steering and follow-ups revoke the turn's automatic access. A model cannot override a purpose or construct an automatic payload. A specialist action requires an explicit scope and a separate **Send once** review. An isolated snapshot has its own admission and no coding-model continuation.
+
+All purposes share a maximum of six attempts per turn, limited further by the owner's request, elapsed-time and token settings. At most one request can be in flight. One direct batch, one batch per distinct reviewed specialist action and at most one automatic attempt per category can fit. Automatic requests together may wait up to five seconds. The server reserves capacity for the next required coding response. A skipped or failed judgement leaves the local outcome unchanged.
+
+Activity shows purpose, actor, model, source revision, consent basis, time, usage and whether the answer was used. A missing count means unknown. The durable activity summary is bounded to 2 KiB. For oversized distributions the server keeps up to twelve full typed results in memory for authorised views until restart or eviction. A reviewed result sent to the coding model remains part of its existing tool history. No request body or provider reasoning is stored. Interrupted requests keep the possible charge and never restart.
+
 ## Local verification
 
-Run `blood test -k Jev` and `node --test tests/jev.mjs tests/jev-adapters.mjs tests/jev-browser.mjs` after installing the project's dependencies, preparing web assets and installing Chromium. The fixtures build disposable executables with a loopback-only transport and synthetic credential. On macOS, set `BW_JEV_NATIVE` to the built NativeIntegration executable to exercise the same example through the Swift store.
+Run `blood test -k Jev` and `npm run test:jev` after installing the project's dependencies, preparing web assets and installing Chromium. The fixtures build disposable executables with a loopback-only transport and synthetic credential. On macOS, set `BW_JEV_NATIVE` to the built NativeIntegration executable to exercise the same example through the Swift store.

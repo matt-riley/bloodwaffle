@@ -25,7 +25,7 @@ The first valid response consumes the dialog. Steering, Stop, expiry, loss of ac
 
 Save the original command before delivery. A lost response can be retried with that same command. A changed payload requires a new request ID. The server compares its [existing receipt projection](../src/sends.blood) before a live-turn check, so a replay can succeed even after the turn ends. It retains up to 256 receipts per sender for one day. The legacy and first native receipt formats remain readable.
 
-Send `review` only if the session's `capabilities` include `review-changes`. Keep `review`, `decisions` and `jevClient` unchanged when retrying a request. Changing any of these settings under the same request ID returns a conflict. Read-only reviews never offer interactive questions or Ask Jev, even when the client supports them. Earlier receipts remain valid.
+Send `review` only if the session's `capabilities` include `review-changes`. Keep `review`, `decisions` and the Jev settings (`jevClient`, `jevStamp` and `jevOptOut`) unchanged when retrying a request. Changing any of these settings under the same request ID returns a conflict. Read-only reviews never offer interactive questions or Ask Jev, even when the client supports them. Earlier receipts remain valid.
 
 Older clients can omit optional model, turn and access guards on ordinary sends, controls and access edits. A reviewed approval requires its model evidence. The current builders require the appropriate guards. If a reviewed action conflicts, reload the relevant view and ask for another action. Never replace a stale token on a pending command.
 

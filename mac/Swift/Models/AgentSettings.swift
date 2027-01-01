@@ -330,7 +330,7 @@ package struct ModelUsage: Decodable {
             lines.append(UsageDetails(title: "Run", items: items))
         }
         if contextWindow > 0 { lines.append(latest.details("Last request", last: true, locale: locale)) }
-        if let jev, jev.requests > 0 { lines.append(jev.details("Jev", locale: locale)) }
+        if let jev, jev.requests > 0 { lines.append(jev.details("Jev · Advisory", locale: locale)) }
         if let turn, turn.requests > 0 { lines.append(turn.details("Turn", locale: locale)) }
         if let session, session.requests > 0 { lines.append(session.details("Session", locale: locale)) }
         guard contextWindow > 0 || estimatedInput > 0 else { return lines }

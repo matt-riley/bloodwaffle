@@ -46,6 +46,7 @@ test "Jev permissions require the same trusted project and dedicated credential"
             assert (try set_jev(mut rt, OWNER, enable, 4)).is_err()
             rt.db.places[1].trusted = true
             assert !jev_access(rt.db, id, rt.cfg).direct
+            enable.token = jev_stamp(rt, 2, OWNER)
             assert (try set_jev(mut rt, 999, enable, 4)).is_err()
             set_jev(mut rt, OWNER, enable, 4)?
             assert jev_access(rt.db, id, rt.cfg).direct
@@ -71,7 +72,8 @@ test "Jev disclosure binds login, turn, bytes and audience before a one-shot dec
             let id = new_place(mut rt.db, OWNER, Action { op:"create", id:2, kind:"session", name:"Here" }, 2)?
             let ask = Action { op:"ask-jev", id, purpose:"code", jevClient:true, text:JEV_EXAMPLE }
             assert (try start_jev(mut rt, OWNER, ask, 4, login)).is_err()
-            set_jev(mut rt, OWNER, Action { op:"jev-settings", id:2, folder:folder.clone(), name:JEV_MODEL, jev:JevPolicy { direct:true } }, 4)?
+            let stamp = jev_stamp(rt, 2, OWNER)
+            set_jev(mut rt, OWNER, Action { op:"jev-settings", id:2, token:stamp, folder:folder.clone(), name:JEV_MODEL, jev:JevPolicy { direct:true } }, 4)?
             start_jev(mut rt, OWNER, ask, 5, login)?
             let live = snapshot(rt, OWNER, id, "", 0, .Rendered, login)?.live
             assert live.dialogs.len() == 1 && live.dialogs[0].method == "disclosure"

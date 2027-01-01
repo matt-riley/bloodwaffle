@@ -49,7 +49,7 @@ test("Jev uses one reviewed request with no hidden context, side effects or repl
   let status = 200,
     response = JSON.stringify(reply),
     hold = false;
-  const fixture = await jevFixture(t);
+  const fixture = await jevFixture();
   const f = await agent(t, {
     ...fixture,
     operationalEvents: true,
@@ -88,6 +88,7 @@ test("Jev uses one reviewed request with no hidden context, side effects or repl
     call("jev-settings", {
       id: 2,
       folder: (await state()).folder,
+      token: (await call("state", { id: 2 })).jev.stamp,
       name: model,
       jev: { direct },
     });
@@ -146,6 +147,61 @@ test("Jev uses one reviewed request with no hidden context, side effects or repl
   assert.equal(result.usage.jev.requests, 1);
   assert.equal(result.usage.turn.requests, 2);
   assert.match(requests.at(-1).at(-1).content, /Advisory only/);
+  // The live, authorised view can show distributions too large for the
+  // durable receipt. Retain at most 2 KiB in the parent activity history.
+  const criteria = Object.fromEntries(
+    Array.from({ length: 16 }, (_, i) => [
+      "choice_identifier_with_a_long_name_" + i,
+      "Option " + i,
+    ]),
+  );
+  const probabilities = Object.fromEntries(
+    Object.keys(criteria).map((key) => [key, 1 / 16]),
+  );
+  const questions = {},
+    answers = {};
+  for (let i = 0; i < 8; ++i) {
+    questions["q" + i] = {
+      type: "choice",
+      instructions: "Choose an option.",
+      criteria,
+    };
+    answers["q" + i] = {
+      type: "choice",
+      choice: Object.keys(criteria)[0],
+      confidence: 0.25,
+      probabilities,
+    };
+  }
+  response = JSON.stringify({ model, answers });
+  await api(token, {
+    ...ask,
+    text: JSON.stringify({ state: "fixture-only large state", questions }),
+  });
+  const large = await until(async () => {
+    const { live } = await state();
+    return live.dialogs.length && live;
+  });
+  const [dialog] = large.dialogs;
+  await api(token, {
+    ...send,
+    name: dialog.id,
+    token: large.turn,
+    text: dialog.message,
+  });
+  const expanded = (await done(id)).events.at(-1);
+  assert.match(
+    expanded.text,
+    /q7:.*choice_identifier_with_a_long_name_15 0.0625/,
+  );
+  const stored = JSON.parse(await readFile(join(dir, "site.json"), "utf8"));
+  const summary = stored.places
+    .find((p) => p.id === id)
+    .events.find((e) => e.id === expanded.id);
+  assert.ok(Buffer.byteLength(JSON.stringify(summary)) <= 2048);
+  assert.match(summary.text, /abbreviated distribution/);
+  assert.ok(!JSON.stringify(stored).includes("fixture-only large state"));
+  response = JSON.stringify(reply);
   for (status of [401, 429, 529, 307, 200, 200]) {
     if (status === 200) response = response === "{" ? "X".repeat(65537) : "{";
     const before = captured.length;
@@ -155,13 +211,36 @@ test("Jev uses one reviewed request with no hidden context, side effects or repl
     assert.equal(captured.length, before + 1);
     assert.match(failed.events.at(-1).text, /No retry/);
   }
+  response = JSON.stringify({
+    model,
+    answers: { plausible: { type: "noul", noul: 42 } },
+    usage: { input_tokens: 22 },
+  });
+  await api(token, ask);
+  await api(token, await review());
+  const invalid = await done(id);
+  assert.match(
+    invalid.events.at(-1).text,
+    /Invalid TypeSafe answer.*[\s\S]*input 22 · output unknown/,
+  );
+  assert.equal(invalid.usage.jev.inputTokens, 22);
+  assert.equal(invalid.usage.jev.outputReports, 0);
+  const receipts = invalid.events.filter((e) => e.kind === "jev").length;
   hold = true;
   const before = captured.length;
   await api(token, ask);
   await api(token, await review());
   await until(() => captured.length > before);
   await call("abort", { id, token: (await state()).live.turn });
-  await done(id);
+  const stopped = await done(id);
+  assert.equal(
+    stopped.events.filter((e) => e.kind === "jev").length,
+    receipts + 1,
+  );
+  assert.match(
+    stopped.events.at(-1).text,
+    /Stopped.*ms.*possible charge.*unknown/,
+  );
   await f.stop();
   await f.start();
   assert.equal((await state()).usage.jev.requests, 1);
@@ -176,7 +255,7 @@ if (process.platform === "darwin" && process.env.BW_JEV_NATIVE) {
   test("Mac sends the same reviewed example once and keeps the coding draft", async (t) => {
     const captured = [];
     const f = await setup(t, {
-      ...(await jevFixture(t)),
+      ...(await jevFixture()),
       onJev({ body, res }) {
         captured.push(body);
         res.end(JSON.stringify(reply));

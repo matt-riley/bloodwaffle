@@ -1,13 +1,23 @@
 namespace bloodwaffle
 
-@derive(std.Json, Copy)
+@derive(std.Json)
 struct JevPolicy {
+    version: u64 = 0
+    specialist: bool = false
+    categories: Vec<str> = []
     direct: bool = false
     disabled: bool = false
 }
 
 @derive(std.Json)
 struct JevAccess {
+    stamp: str = ""
+    catalog: Vec<JevCategory> = []
+    specialist: bool = false
+    specialistGrant: bool = false
+    available: Vec<str> = []
+    categories: Vec<str> = []
+    grants: Vec<str> = []
     model: str = JEV_MODEL
     project: u64 = 0
     configured: bool = false
@@ -45,7 +55,10 @@ fn jev_access(db: Site, id: u64, cfg: Config) -> JevAccess needs { Native } {
     let .Some(index) = jev_project(db, id) else { return out }
     let p = db.places[index]
     out.project = p.id
+    out.available = jev_consumers()
     out.directGrant = p.jev.direct
+    out.specialistGrant = p.jev.specialist
+    out.grants = p.jev.categories.clone()
     out.trusted = p.trusted && !p.folder.is_empty()
     let .Ok(i) = try locate(db, id) else { return out }
     out.disabled = db.places[i].jev.disabled
@@ -54,6 +67,10 @@ fn jev_access(db: Site, id: u64, cfg: Config) -> JevAccess needs { Native } {
     let opts = settings(db, id, cfg.folder)
     if opts.folder != p.folder || !opts.coding.read || opts.planning { return out }
     out.direct = p.jev.direct
+    out.specialist = p.jev.specialist && out.available.contains("specialist")
+    for category in p.jev.categories {
+        if jev_automatic(category) && out.available.contains(category) { out.categories.push(category.clone()) }
+    }
     out
 }
 
@@ -63,21 +80,54 @@ fn set_jev(mut rt: Runtime, who: u64, a: Action, now: u64) needs { Native, std.s
     let i = locate(rt.db, a.id)?
     let db = rt.db.clone()
     let p = db.places[i].clone()
+    let version = mint(mut db)
     if p.kind == "session" {
-        db.places[i].jev = JevPolicy { disabled: a.jev.disabled }
+        if !a.jev.disabled && a.token != jev_stamp(rt, p.id, who) { fail conflict("Review the current Jev permissions.") }
+        db.places[i].jev = JevPolicy { version, disabled: a.jev.disabled }
     } else if p.kind == "project" {
         let binding = jev_binding(p, rt.cfg)
-        if a.jev.direct && (binding.is_empty() || a.folder != p.folder || a.name != JEV_MODEL || !active(db, a.id)) {
+        let expanded = a.jev.specialist || !a.jev.categories.is_empty()
+        let enabled = a.jev.direct || expanded
+        if enabled && a.token != jev_bound_stamp(rt, p.id, who, binding) { fail conflict("Review the current Jev permissions.") }
+        if a.jev.specialist && !jev_consumers().contains("specialist") { fail invalid("Specialist actions are unavailable.") }
+        let seen: Vec<str> = []
+        for category in a.jev.categories {
+            if !jev_automatic(category) || !jev_consumers().contains(category) || seen.contains(category) {
+                fail invalid("Unknown, duplicate or inactive Jev category.")
+            }
+            seen.push(category.clone())
+        }
+        if enabled && (binding.is_empty() || a.folder != p.folder || a.name != JEV_MODEL || !active(db, a.id)) {
             fail invalid("Review the trusted project folder, Jev model and TYPESAFE_API_KEY before enabling.")
         }
-        db.places[i].jevBinding = if a.jev.direct { binding } else { "" }
-        db.places[i].jev = JevPolicy { direct: a.jev.direct }
+        db.places[i].jevBinding = if enabled { binding } else { "" }
+        db.places[i].jev = JevPolicy { version, direct: a.jev.direct, specialist:a.jev.specialist, categories:seen }
     } else { fail invalid("Select a project or session.") }
     let saved = checked_save(rt.cfg, now, who, db)?
     rt.db = move db
     rt.contentCache = ContentCache {}
-    rt.scans.epoch += 1
     rt.revision += 1
     saved_site(mut rt, saved)
     if saved == .Pending { fail sync_warning() }
+}
+
+// Policy edits use site-wide monotonic IDs, scoped to this project and
+// session. Disabling and re-enabling between two ticks still revokes a run.
+// Changing a different project's Jev settings must not lose an answer.
+fn jev_version(db: Site, id: u64) -> u64 {
+    let .Some(project) = jev_project(db, id) else { return 0 }
+    let .Ok(i) = try locate(db, id) else { return 0 }
+    std.num.max(db.places[project].jev.version, db.places[i].jev.version)
+}
+
+fn jev_bound_stamp(rt: Runtime, id: u64, who: u64, binding: str) -> str needs { Native } {
+    let version = jev_version(rt.db, id)
+    fingerprint("jev-policy-v1:${rt.instance}:${rt.scans.epoch}:$id:$who:$binding:$version")
+}
+
+// Only a digest is projected. A stale UI cannot grant the same permission to
+// a different directory that now occupies the previously reviewed path.
+fn jev_stamp(rt: Runtime, id: u64, who: u64) -> str needs { Native } {
+    let .Some(i) = jev_project(rt.db, id) else { return "" }
+    jev_bound_stamp(rt, id, who, jev_binding(rt.db.places[i], rt.cfg))
 }

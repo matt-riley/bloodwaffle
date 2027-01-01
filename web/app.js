@@ -732,6 +732,8 @@ function loadTabDrafts() {
             turn: !!flags?.turn || queuedMode(mode),
           },
         });
+    // Recovered text has no current policy review. Require deliberate opt-in.
+    for (const id of drafts.keys()) jevOptOut.add(id);
     if (!prompt.value) prompt.value = drafts.get(selected)?.text || "";
   } catch {
     clearTabDrafts();
@@ -810,6 +812,7 @@ function signOut(message = "", remove = true) {
   drafts.clear();
   decisionDrafts.clear();
   jevDrafts.clear();
+  jevOptOut.clear();
   revisions.clear();
   prompt.value = "";
   folded.clear();
@@ -1318,6 +1321,8 @@ async function refresh(force = false, route = null) {
       next.events = next.events.length
         ? state.events.concat(next.events)
         : state.events;
+    if (!next.work || next.byId.get(next.selected)?.role < 2)
+      next.events = next.events.filter((event) => event.kind !== "jev");
     const old = row(state?.selected);
     const lost = purgeRevoked(next);
     if (route || selected !== next.selected || state?.folder !== next.folder)
@@ -2548,6 +2553,48 @@ function composerNotice(p, problem) {
 }
 // Disclosure drafts never enter history, localStorage or the coding prompt.
 const jevDrafts = new Map();
+const jevOptOut = new Set();
+function jevLabels(jev) {
+  return (jev.categories ?? []).map(
+    (key) => jev.catalog?.find((item) => item.key === key)?.title ?? key,
+  );
+}
+
+function jevSummary(jev) {
+  return [
+    ...(jev.direct ? ["Direct questions"] : []),
+    ...(jev.specialist ? ["Specialist actions"] : []),
+    ...jevLabels(jev),
+  ].join(", ");
+}
+
+function jevAutomation(p) {
+  const jev = state.jev;
+  if (
+    !jev?.categories?.length ||
+    !worker(p) ||
+    p.running ||
+    mode !== "prompt" ||
+    attachments.length ||
+    prompt.value.trim().startsWith("/")
+  )
+    return "";
+  const names = jevLabels(jev);
+  if (!names.length) return "";
+  return (
+    "<div>Automatic Jev · " +
+    esc(names.join(", ")) +
+    '<label class="line"><input type="checkbox" name="jevOptOut" ' +
+    (jevOptOut.has(p.id) ? "checked" : "") +
+    ">Skip automatic Jev for this turn</label></div>"
+  );
+}
+
+$("#composeNote").onchange = (event) => {
+  if (event.target.name !== "jevOptOut") return;
+  if (event.target.checked) jevOptOut.add(selected);
+  else jevOptOut.delete(selected);
+};
 const jevExample = JSON.stringify(
   {
     state: { symptom: "The test times out before a response arrives." },
@@ -2617,9 +2664,34 @@ function jevSettings() {
     credential = auth;
   if (!owner() || !jev?.project) return;
   const session = item().kind === "session";
+  const available = jev.available ?? [];
+  const catalog = jev.catalog ?? [];
+  const ready = jev.configured && jev.trusted;
+  const field = (key, title, caption, enabled) => {
+    const active = available.includes(key);
+    return (
+      '<label class="line"><input type="checkbox" name="' +
+      esc(key) +
+      '" ' +
+      (active && enabled ? "checked " : "") +
+      (active && ready ? "" : "disabled ") +
+      ">" +
+      esc(title) +
+      "</label><p>" +
+      (active ? esc(caption) : "Unavailable on this server.") +
+      "</p>"
+    );
+  };
+  const options = catalog
+    .map(({ key, title, disclosure }) =>
+      field(key, title, disclosure, jev.grants?.includes(key)),
+    )
+    .join("");
   dialog(
     "TypeSafe · Ask Jev",
     "<p>" +
+      esc(row(jev.project)?.name ?? folder) +
+      " · " +
       esc(folder) +
       "</p><p>https://api.typesafe.ai/v1/systemone · " +
       esc(jev.model) +
@@ -2627,30 +2699,68 @@ function jevSettings() {
       (jev.configured
         ? "Dedicated key configured"
         : "Set TYPESAFE_API_KEY on the server and restart") +
+      "</p><p>Effective access · " +
+      esc(jevSummary(jev) || "Off") +
       "</p>" +
-      "<p>Each direct batch requires Send once and may incur charges. Only the displayed state and questions are sent. Answers and usage remain in machine activity. Tool answers also return to the coding model.</p>" +
       (!jev.trusted
         ? "<p>Trust the project folder in settings first.</p>"
         : "") +
+      "<p>Direct and specialist batches require Send once for the exact state and questions. Tool answers also return to the coding model. Each request may incur charges. Machine activity retains advisory results and usage with the session history.</p>" +
+      "<p>Up to six attempts per turn within run limits. One direct batch, one per reviewed specialist action and up to four automatic judgements, once per category and five seconds total. Automatic judgements apply only to eligible coding turns.</p>" +
       (session
         ? '<label><input name="disabled" type="checkbox" ' +
           (jev.disabled ? "checked" : "") +
           "> Disable for this session</label>"
-        : '<label><input type="checkbox" name="direct" ' +
-          (jev.directGrant ? "checked" : "") +
-          "> Enable direct questions for this project</label>") +
-      submit("Save Jev settings"),
+        : '<label class="line"><input type="checkbox" name="direct" ' +
+          (jev.directGrant ? "checked " : "") +
+          (ready ? "" : "disabled ") +
+          ">Enable direct questions for this project</label>" +
+          field(
+            "specialist",
+            "Specialist actions",
+            "Review the selected scope and exact batch before each send.",
+            jev.specialistGrant,
+          ) +
+          "<h3>Automatic judgements</h3>" +
+          options) +
+      submit("Save Jev settings") +
+      (!session &&
+      (jev.directGrant || jev.specialistGrant || jev.grants?.length)
+        ? '<button type="button" class="outline" id="disableJev">Disable Jev</button>'
+        : ""),
     async (data) => {
-      if (id !== selected || credential !== auth || state.folder !== folder)
+      if (
+        id !== selected ||
+        credential !== auth ||
+        state.folder !== folder ||
+        state.jev?.stamp !== jev.stamp
+      )
         throw new Error("Review the project again.");
       await update("jev-settings", {
         id,
         folder,
         name: jev.model,
-        jev: { direct: !!data.direct, disabled: !!data.disabled },
+        token: jev.stamp,
+        jev: {
+          direct: !!data.direct,
+          disabled: !!data.disabled,
+          specialist: !!data.specialist,
+          categories: catalog
+            .filter(({ key }) => data[key])
+            .map(({ key }) => key),
+        },
       });
     },
   );
+  const disable = $("#disableJev");
+  if (disable)
+    disable.onclick = () => {
+      for (const field of disable.form.querySelectorAll(
+        'input[type="checkbox"]',
+      ))
+        field.checked = false;
+      disable.form.requestSubmit();
+    };
 }
 function renderComposer(p) {
   const canRun = worker(p),
@@ -2780,8 +2890,9 @@ function renderComposer(p) {
   );
   const note = $("#composeNote");
   const status = composerNotice(p, problem);
-  setHTML(note, esc(status));
-  note.hidden = !status;
+  const automation = jevAutomation(p);
+  setHTML(note, esc(status) + automation);
+  note.hidden = !status && !automation;
 }
 const timeString = (e) =>
   new Date(e.time).toLocaleTimeString([], {
@@ -3636,6 +3747,9 @@ function destination(snapshot, choices = {}) {
   return {
     catalog: snapshot.modelCatalog,
     folder: snapshot.folder,
+    ...(snapshot.jev?.specialist || snapshot.jev?.categories?.length
+      ? { jevStamp: snapshot.jev.stamp, jev: jevSummary(snapshot.jev) }
+      : {}),
     model:
       (choices.model ?? snapshot.model) ||
       (space && snapshot.model) ||
@@ -3675,6 +3789,7 @@ function destinationText(target) {
     "Thinking · " +
       (target.thinking ? thinkingLabel(target.thinking) : "Provider default"),
     "Project folder · " + (target.folder || "Unavailable"),
+    ...(target.jev ? ["TypeSafe · " + target.jev] : []),
   ].join("\n");
 }
 function reviewApproval(action, request, view) {
@@ -3861,7 +3976,7 @@ function reviewPrompt() {
     credential = auth;
   dialog(
     "Review changed destination",
-    "<p>The provider, thinking level or project folder changed. Review these settings before sending your draft.</p>" +
+    "<p>The provider, thinking level, project folder or Jev permissions changed. Review these settings before sending your draft.</p>" +
       '<pre class="review">' +
       esc(destinationText(current)) +
       "</pre>" +
@@ -4016,7 +4131,21 @@ function newSend(p, text) {
           files: [],
           ...(purpose && { purpose }),
         };
-  if (op === "prompt" && state.jev?.direct) body.jevClient = true;
+  const jev = state.jev;
+  if (
+    op === "prompt" &&
+    mode === "prompt" &&
+    (jev?.direct || jev?.specialist || jev?.categories?.length)
+  ) {
+    body.jevClient = true;
+    if (jev.specialist || jev.categories?.length) {
+      body.jevStamp = target.jevStamp;
+      body.jevOptOut =
+        jevOptOut.has(p.id) ||
+        attachments.length > 0 ||
+        text.trimStart().startsWith("/");
+    }
+  }
   return {
     mode,
     body,
@@ -4110,6 +4239,7 @@ async function send(original = null) {
       return;
     }
     const sentPrompt = request.body.op === "prompt";
+    if (sentPrompt) jevOptOut.delete(p.id);
     revisions.delete(p.id);
     if (p.id !== selected || navigation) {
       const draft = drafts.get(p.id);
@@ -6404,7 +6534,8 @@ function usageNote() {
     if (reason) lines.push(reason);
   }
   if (u.contextWindow) lines.push(counts("Last request", u));
-  if (u.jev?.requests) lines.push(counts("Jev", u.jev));
+  if (worker(item()) && u.jev?.requests)
+    lines.push(counts("Jev · Advisory", u.jev));
   if (u.turn?.requests) lines.push(counts("Turn", u.turn));
   if (u.session?.requests) lines.push(counts("Session", u.session));
   const budget = [
@@ -9717,7 +9848,7 @@ async function providers(form) {
       (state.jev?.project && ["project", "session"].includes(item()?.kind)
         ? button(
             "jev-settings",
-            "TypeSafe · Ask Jev · " + (state.jev.direct ? "On" : "Off"),
+            "TypeSafe · Ask Jev · " + (jevSummary(state.jev) ? "On" : "Off"),
           )
         : "") +
       (state.models.length

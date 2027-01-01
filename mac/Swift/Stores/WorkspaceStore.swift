@@ -315,6 +315,7 @@ package final class WorkspaceStore {
               copy.audience == .team || state.work else { return }
         var restored = Draft(state)
         restored.text = copy.text
+        restored.jevOptOut = true
         restored.audience = copy.audience
         // Never reconstruct a plan revision or grant approval on relaunch.
         restored.needsPlanReview = copy.planning
@@ -1327,6 +1328,7 @@ package final class WorkspaceStore {
             guard displayed.selected == item.id, displayed.who == state.who,
                   outgoing.audience == .team || (displayed.current?.running == item.running &&
                     displayed.live.turn == state.live.turn && displayed.modelCatalog == state.modelCatalog &&
+                    displayed.jev?.stamp == state.jev?.stamp &&
                     displayed.folder.utf8.elementsEqual(state.folder.utf8) &&
                     displayed.effectiveModel(outgoing.selectedModel ?? displayed.model) == state.effectiveModel(outgoing.model) &&
                     displayed.effectiveThinking(outgoing.selectedThinking ?? displayed.thinking) == state.effectiveThinking(outgoing.thinking)) else {
@@ -1376,6 +1378,7 @@ package final class WorkspaceStore {
                 drafts[item.id]?.attachments = []
                 drafts[item.id]?.attachmentTarget = nil
             }
+            if command.op == "prompt" { drafts[item.id]?.jevOptOut = false }
             drafts[item.id]?.text = ""
             drafts[item.id]?.plan = nil
             // Stay read-only until the person picks a mode that can edit.
