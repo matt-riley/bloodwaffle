@@ -65,6 +65,17 @@ struct Event {
 @derive(std.Json)
 struct Edition { version: u64, text: str, time: u64 }
 
+// An owner-written mapping from a project path scope to one literal
+// foreground command. It only suggests or classifies a completed run; it
+// never starts anything.
+@derive(std.Json)
+struct CheckRecipe {
+    command: str = ""
+    directory: str = ""
+    prefix: str = ""
+    kind: str = "test"
+}
+
 // Direct tool activity, independent of Git status. A shell or another
 // writer can also change the tree, including these same files.
 @derive(std.Json)
@@ -83,6 +94,8 @@ fn note_run_file(mut run: RunFiles, folder: str, path: str) {
 
 @derive(std.Json)
 struct Place {
+    jev: JevPolicy = JevPolicy {}
+    jevBinding: str = ""
     id: u64
     parent: u64
     kind: str
@@ -105,6 +118,7 @@ struct Place {
     pending: u64 = 0
     conversation: Vec<Message> = []
     usage: Usage = Usage {}
+    limits: RunLimits = RunLimits {}
     journal: TurnJournal = TurnJournal {}
     recovery: str = ""
     observed: Vec<Observation> = []
@@ -112,6 +126,7 @@ struct Place {
     lastRun: RunFiles = RunFiles {}
     plan: Plan = Plan {}
     coding: Coding = Coding {}
+    checks: Vec<CheckRecipe> = []
     running: bool = false
 }
 
@@ -132,13 +147,18 @@ struct Site {
 
 @derive(std.Json)
 struct Action {
+    limits: Option<RunLimits> = .None
+    jev: JevPolicy = JevPolicy {}
+    jevClient: bool = false
     op: str
     coding: Coding = Coding {}
+    checks: Vec<CheckRecipe> = []
     id: u64 = 0
     subject: u64 = 0
     role: u64 = 0
     version: u64 = 0
     name: str = ""
+    path: str = ""
     kind: str = ""
     text: str = ""
     folder: str = ""
@@ -159,6 +179,7 @@ struct Action {
     maxTokens: u64 = 8192
     contextWindow: u64 = 32768
     purpose: str = ""
+    decisions: bool = false
 }
 
 @derive(std.Json)
@@ -478,6 +499,8 @@ enum WorkspaceChange {
     Create(NewPlace)
     ExitPlan(u64, u64)
     Coding(u64)
+    RunPolicy(u64, RunLimits)
+    Checks(u64, Vec<CheckRecipe>)
     Profile(u64, str)
     Work(u64)
     Block(u64)
@@ -496,6 +519,16 @@ fn prepare_change(db: Site, who: u64, a: Action, now: u64) -> WorkspaceChange fa
     match a.op {
         "create" => .Create(prepare_place(db, who, a, now)?)
         "cancel-plan" => .ExitPlan(exit_plan_target(db, who, a.id)?, u)
+        "run-limits" => {
+            if who != OWNER { fail denied() }
+            let i = check(db, who, a.id, ADMIN)?
+            if !active(db, a.id) || is_content(db.places[i].kind) { fail invalid("Choose an active space or session.") }
+            let limits = a.limits ?? fail invalid("Provide run limits.")
+            if limits.requests == 0 || limits.requests > 80 || limits.minutes == 0 || limits.minutes > 60 || limits.tokens > 9007199254740991 {
+                fail invalid("Use 1–80 requests, 1–60 active minutes and an optional token threshold up to 9,007,199,254,740,991.")
+            }
+            .RunPolicy(i, limits)
+        }
         "coding" => {
             if who != OWNER { fail denied() }
             let i = check(db, who, a.id, ADMIN)?
@@ -504,6 +537,12 @@ fn prepare_change(db: Site, who: u64, a: Action, now: u64) -> WorkspaceChange fa
                 fail invalid("Use 100–100,000 lines and 4 KiB–10 MiB of output.")
             }
             .Coding(i)
+        }
+        "checks" => {
+            if who != OWNER { fail denied() }
+            let i = check(db, who, a.id, ADMIN)?
+            if !active(db, a.id) || is_content(db.places[i].kind) { fail invalid("Choose an active space or session.") }
+            .Checks(i, validated_checks(a.checks)?)
         }
         "profile" => .Profile(u, clean_name(a.name)?)
         "work" | "block" => {
@@ -595,7 +634,9 @@ fn apply_change(mut db: Site, who: u64, a: Action, now: u64, move change: Worksp
             let name = db.people[u].name.clone()
             let _ = append_event(mut db, i, "notice", who, name, "Exited planning without implementing the plan.", now)
         }
+        .RunPolicy(i, limits) => db.places[i].limits = limits
         .Coding(i) => db.places[i].coding = a.coding
+        .Checks(i, checks) => db.places[i].checks = checks
         .Profile(u, label) => db.people[u].name = label
         .Work(target) => db.people[target].work = a.flag
         .Block(target) => {
@@ -637,6 +678,10 @@ fn apply_change(mut db: Site, who: u64, a: Action, now: u64, move change: Worksp
                     db.places[i].model = a.model.clone() ?? ""
                     db.places[i].thinking = a.thinking.clone() ?? ""
                     if db.places[i].kind == "project" {
+                        if db.places[i].folder != a.folder || !a.flag {
+                            db.places[i].jev = JevPolicy {}
+                            db.places[i].jevBinding = ""
+                        }
                         db.places[i].folder = a.folder.clone()
                         db.places[i].trusted = !a.folder.is_empty() && a.flag
                     }

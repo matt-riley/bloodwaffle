@@ -1,0 +1,130 @@
+namespace bloodwaffle
+
+test "review scan ignores quoted and expected skip signals" {
+    provide { Native } {
+        let body = "const example = \"it.only\";\n// test.skip\n// @ts-ignore because generated\n// @ts-ignore\n// eslint-disable-next-line no-console -- intentional\n// oxlint-disable no-explicit-any -- kept for compatibility\ntest(\"works\", () => { expect(1).toBe(1) })\n"
+        let scan = review_signals(body, "tests/app.test.js")
+        assert scan.signals.len() == 1
+        assert scan.signals[0].rule == "suppression"
+        assert scan.signals[0].detail == "@ts-ignore"
+        assert scan.assertions == 1
+        let bare = "// eslint-disable-next-line no-console\n// oxlint-disable no-explicit-any\n/* istanbul ignore next */\n// prettier-ignore\n"
+        let bareScan = review_signals(bare, "src/app.ts")
+        assert bareScan.signals.len() == 4
+        assert bareScan.signals[0].detail == "eslint-disable-next-line"
+        assert bareScan.signals[1].detail == "oxlint-disable"
+        assert bareScan.signals[2].detail == "istanbul ignore"
+        assert bareScan.signals[3].detail == "prettier-ignore"
+    }
+}
+
+test "review scan finds new skip and duplicate skip counts" {
+    provide { Native } {
+        let body = "test(\"one\", () => { expect(1).toBe(1) })\n"
+        let next = "${body}it.skip(\"two\", () => {})\n"
+        let scan = review_signals(next, "tests/app.test.js")
+        assert scan.signals.len() == 1
+        assert scan.signals[0].rule == "it.skip"
+    }
+}
+
+test "review thresholds only warn when reduced and moved unchanged thresholds do not" {
+    provide { Native } {
+        let original = "test(\"bounds\", () => {\n  expect(count).toBeGreaterThan(5)\n})\n"
+        let entries = review_baseline_entries(original, "tests/app.test.js")
+        let reduced = review_signals("test(\"bounds\", () => {\n  expect(count).toBeGreaterThan(2)\n})\n", "tests/app.test.js")
+        assert reduced.signals.len() == 1
+        assert reduced.signals[0].rule == "threshold"
+        assert review_reduced(reduced.signals[0], entries)
+        let stronger = review_signals("test(\"bounds\", () => {\n  expect(count).toBeGreaterThan(8)\n})\n", "tests/app.test.js")
+        assert stronger.signals.len() == 1
+        assert !review_reduced(stronger.signals[0], entries)
+        let moved = review_signals("test(\"bounds\", () => {\n  expect(other).toBe(1)\n  expect(count).toBeGreaterThan(5)\n})\n", "tests/app.test.js")
+        assert moved.signals.len() == 1
+        assert !review_reduced(moved.signals[0], entries)
+    }
+}
+
+test "review ignores fixture files for skip markers" {
+    provide { Native } {
+        let scan = review_signals("it.skip(\"example\", () => {})\n", "tests/fixtures/example.test.js")
+        assert review_file("tests/fixtures/example.test.js") == false
+        assert review_baseline_entries("it.skip(\"example\", () => {})\n", "tests/fixtures/example.test.js").len() == 0
+        assert scan.signals.len() == 1
+    }
+}
+
+test "review findings compare a turn and consume moved markers across files" {
+    provide { Native, std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("bw-review-")?
+        defer std.r#test.TempDir.close(move temp)?
+        let folder = canonical(temp.path())?
+        let dir = "$folder/site"
+        std.sys.Fs.make_dir_all("$folder/tests")?
+        std.sys.Fs.write_atomic("$folder/tests/a.test.js", "test(\"a\", () => { expect(1).toBe(1) })\n")?
+        std.sys.Fs.write_atomic("$folder/tests/b.test.js", "it.skip(\"b\", () => {})\n")?
+        let a = Modification { path: "tests/a.test.js", original: "oldA", current: "newA",
+            signalsBefore: review_baseline_entries("it.skip(\"a\", () => {})", "tests/a.test.js") }
+        let b = Modification { path: "tests/b.test.js", original: "oldB", current: "newB",
+            signalsBefore: review_baseline_entries("it(\"b\", () => {})", "tests/b.test.js") }
+        let cases: Vec<ReviewCase> = [
+            ReviewCase { entry: a, path: "tests/a.test.js", hash: "newA" },
+            ReviewCase { entry: b, path: "tests/b.test.js", hash: "newB" }
+        ]
+        let moved = review_turn_findings(cases, Settings { folder: folder.clone() }, dir.clone())
+        assert moved.len() == 0
+        std.sys.Fs.write_atomic("$folder/tests/b.test.js", "it.skip(\"b\", () => {})\nit.only(\"c\", () => {})\n")?
+        let b2 = Modification { path: "tests/b.test.js", original: "oldB", current: "newB",
+            signalsBefore: review_baseline_entries("it(\"b\", () => {})", "tests/b.test.js") }
+        let extra: Vec<ReviewCase> = [ReviewCase { entry: b2, path: "tests/b.test.js", hash: "newB" }]
+        let found = review_turn_findings(extra, Settings { folder: folder.clone() }, dir.clone())
+        assert found.len() == 2
+        assert found[0].rule == "it.skip"
+        assert found[1].rule == "it.only"
+    }
+}
+
+test "review findings ignore reordered assertions and unchanged markers" {
+    provide { Native, std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("bw-review-")?
+        defer std.r#test.TempDir.close(move temp)?
+        let folder = canonical(temp.path())?
+        let dir = "$folder/site"
+        std.sys.Fs.make_dir_all("$folder/tests")?
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic("$folder/tests/app.test.js", "test(\"order\", () => {\n  expect(a).toBe(1);\n  expect(b).toBe(2);\n});\n")?
+        let original = "test(\"order\", () => {\n  expect(b).toBe(2);\n  expect(a).toBe(1);\n});\n"
+        let entry = Modification { path: "tests/app.test.js", original: "old", current: "new",
+            signalsBefore: review_baseline_entries(original, "tests/app.test.js") }
+        let reordered = review_turn_findings(
+            [ReviewCase { entry: entry, path: "tests/app.test.js", hash: "new" }],
+            Settings { folder: folder.clone() }, dir.clone())
+        assert reordered.len() == 0
+        let skipped = Modification { path: "tests/app.test.js", original: "old", current: "new",
+            signalsBefore: review_baseline_entries("it.skip(\"gone\", () => {})\n", "tests/app.test.js") }
+        let reverted = review_turn_findings(
+            [ReviewCase { entry: skipped, path: "tests/app.test.js", hash: "new" }],
+            Settings { folder: folder.clone() }, dir.clone())
+        assert reverted.len() == 0
+    }
+}
+
+test "review findings report deleted tests and missing baselines" {
+    provide { Native, std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("bw-review-")?
+        defer std.r#test.TempDir.close(move temp)?
+        let folder = canonical(temp.path())?
+        let dir = "$folder/site"
+        std.sys.Fs.make_dir_all("$folder/tests")?
+        std.sys.Fs.make_dir_all(dir)?
+        let gone = Modification { path: "tests/a.test.js", original: "old", current: "missing",
+            signalsBefore: review_baseline_entries("test(\"a\", () => {})", "tests/a.test.js") }
+        let deleted = review_turn_findings([ReviewCase { entry: gone, path: "tests/a.test.js", hash: "missing" }], Settings { folder: folder.clone() }, dir.clone())
+        assert deleted.len() == 1 && deleted[0].rule == "test-file-deleted"
+        let unknown = Modification { path: "tests/b.test.js", original: "old", current: "new",
+            signalsBefore: [], baselineKnown: false }
+        let missing = review_turn_findings([ReviewCase { entry: unknown, path: "tests/b.test.js", hash: "new" }], Settings { folder: folder.clone() }, dir.clone())
+        assert missing.len() == 1 && missing[0].rule == "missing-baseline"
+        assert missing[0].confidence == "uncertain"
+    }
+}

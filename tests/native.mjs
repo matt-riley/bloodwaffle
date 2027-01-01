@@ -574,6 +574,17 @@ async function streamingStore(t, suite) {
       });
       const prompt = body.messages.at(-1).content;
       if (Array.isArray(prompt)) return { text: "Mixed attachments received" };
+      if (prompt === "Choose format")
+        return {
+          calls: [
+            {
+              name: "clarify",
+              args: { question: "Which format?", options: ["CSV", "JSON"] },
+            },
+          ],
+        };
+      if (body.messages.at(-1).role === "tool" && prompt.includes("JSON"))
+        return { text: "Format selected" };
       if (prompt === "Review steering")
         return {
           calls: [
@@ -770,6 +781,12 @@ async function streamingStore(t, suite) {
       !turns.at(-1).tools.includes("bash"),
   );
   assert.ok(!prompts.includes("Team suggestion"));
+  assert.equal(prompts.pop(), "Choose format");
+  assert.ok(turns.at(-2).tools.includes("clarify"));
+  assert.doesNotMatch(JSON.stringify(requests), /unsent draft/);
+  assert.match(prompts.pop(), /Matt.*JSON/);
+  assert.equal(prompts.pop(), "Choose format");
+  assert.ok(turns.at(-4).tools.includes("clarify"));
   assert.equal(prompts.length, planning + 10);
   assert.deepEqual(prompts.slice(-4), [
     "Review steering",

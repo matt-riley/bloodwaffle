@@ -41,6 +41,9 @@ struct Composer: View {
         }
         VStack(alignment: .leading, spacing: 12) {
             PlanControls(store: store, state: state)
+            if place.kind == "session", state.jev?.direct == true, draft.audience == .agent, plan == nil {
+                AskJev(store: store, session: place.id).id(place.id).disabled(place.running)
+            }
             if store.canStartPrompt {
                 ViewThatFits(in: .horizontal) {
                     HStack {
@@ -460,7 +463,8 @@ private struct ModelMenu: View {
                     .pickerStyle(.inline)
             }
             if let limits = state.options(model: model)?.limits { Text(limits) }
-            if let usage = state.usage, usage.contextWindow > 0 {
+            if let limits = state.limits { Text("Run limits · " + limits.summary) }
+            if let usage = state.usage, usage.available {
                 Menu("Last request and usage") {
                     ForEach(usage.details(), id: \.title) { group in
                         Section(group.title) {

@@ -21,6 +21,7 @@ fn launch_bash(mut job: Job, call: Call, opts: Settings, cfg: Config, now: u64) 
     job.children.push_linear(move child)
     job.deadline = now + timeout * 1000
     job.drainUntil = 0
+    job.lastTimedOut = false
     job.clipped = false
     job.withheld = false
     job.output.clear()
@@ -59,7 +60,10 @@ fn poll_bash(mut db: Site, i: u64, mut job: Job, policy: Coding, now: u64) -> bo
     let complete = false
     let eof = false
     let changed = false
-    if job.uptime >= job.deadline && job.drainUntil == 0 { error = "Command timed out." }
+    if job.uptime >= job.deadline && job.drainUntil == 0 {
+        error = "Command timed out."
+        job.lastTimedOut = true
+    }
     if error.is_empty() {
         for _ in 0..8 {
             let buf = std.bytes.Bytes.new()

@@ -48,6 +48,11 @@ extension NativeIntegration {
         let waiting = try activityProjection(["live": ["turn": "first", "model": "local/test", "waitingForModel": true]], row: row)
         precondition(waiting.live.waitLabel(seconds: 3) == "No reply yet")
         precondition(waiting.live.waitLabel(seconds: 10) == "Waiting for local/test")
+        precondition(waiting.live.advisory == nil)
+        let advised = try activityProjection([
+            "live": ["turn": "first", "model": "local/test", "advisory": "Two revised fixes failed the same check — asked for one new observation."]
+        ], row: row)
+        precondition(advised.live.advisory == "Two revised fixes failed the same check — asked for one new observation.")
     }
 
     private static func activityProjection(_ fixture: [String: Any], row: [String: Any]) throws -> Snapshot {
@@ -89,6 +94,15 @@ extension NativeIntegration {
             precondition((review?.reports ?? []) == (fixture["reports"] as? [String] ?? []), name)
             precondition((review?.run?.paths ?? []) == (fixture["paths"] as? [String] ?? []), name)
             precondition((review?.incomplete ?? false) == (fixture["incomplete"] as? Bool ?? false), name)
+            let direct = (review?.changeDirect ?? []).map { item in
+                "\(item.path) · \(item.operation) · \(item.confidence) · \(item.complete ? "complete" : "incomplete") · \(item.origin)"
+            }
+            let observed = (review?.changeObserved ?? []).map { item in
+                "\(item.path) · \(item.operation) · \(item.confidence) · \(item.complete ? "complete" : "incomplete") · \(item.origin)"
+            }
+            precondition(direct == (fixture["changeDirect"] as? [String] ?? []), name)
+            precondition(observed == (fixture["changeObserved"] as? [String] ?? []), name)
+            precondition((review?.changeIncomplete ?? false) == (fixture["changeIncomplete"] as? Bool ?? false), name)
             precondition((review?.failed ?? false) == (fixture["failed"] as? Bool ?? false), name)
             if let expectedResult = fixture["result"] as? String {
                 precondition(review?.staticSufficient == (expectedResult == "static"), name)

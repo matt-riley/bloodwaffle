@@ -319,6 +319,7 @@ let model = "",
 const drafts = new Map(),
   revisions = new Map(),
   pendingApprovals = new Set(),
+  decisionDrafts = new Map(),
   folded = new Set();
 const pendingSends = new Map();
 let failedRoute = null,
@@ -590,6 +591,12 @@ function post(op, body, credential) {
 }
 async function api(op, body = {}) {
   const credential = auth;
+  if (
+    state?.capabilities?.includes("decisions") &&
+    ["prompt", "plan", "approve", "approve-plan"].includes(op)
+  ) {
+    body = { ...body, decisions: true };
+  }
   const r = await post(op, body, credential);
   if (r.status === 204) return null;
   const data = await r.json().catch((error) => {
@@ -800,6 +807,8 @@ function signOut(message = "", remove = true) {
   edit = null;
   docHistory = null;
   drafts.clear();
+  decisionDrafts.clear();
+  jevDrafts.clear();
   revisions.clear();
   prompt.value = "";
   folded.clear();
@@ -1350,6 +1359,16 @@ async function refresh(force = false, route = null) {
     instance = next.instance;
     const previous = state;
     state = next;
+    for (const [id, draft] of decisionDrafts) {
+      if (
+        !row(id)?.awaitingTool ||
+        (id === selected &&
+          (state.live.turn !== draft.turn ||
+            !state.live.dialogs.some((d) => d.id === draft.name)))
+      ) {
+        decisionDrafts.delete(id);
+      }
+    }
     if (!previous) loadTabDrafts();
     let finished = false;
     if (previous?.selected === state.selected) {
@@ -1378,7 +1397,9 @@ async function refresh(force = false, route = null) {
         $("#updates").replaceChildren(
           document.createTextNode(
             dialog
-              ? "Approval required. " + toolQuestion(dialog)
+              ? (dialog.method === "select"
+                  ? "Question. "
+                  : "Approval required. ") + toolQuestion(dialog)
               : request
                 ? "A teammate is waiting for review."
                 : reply
@@ -1704,7 +1725,9 @@ function decisions() {
 }
 function decisionButton({ p, tool }) {
   const kind = tool
-    ? "Tool approval"
+    ? p.awaitingQuestion
+      ? "Question"
+      : "Tool approval"
     : p.pending + (p.pending === 1 ? " request" : " requests");
   const label = tool ? kind + " · " + p.name : p.name + " · " + kind;
   const where = row(p.parent)?.name || "Direct access";
@@ -2045,7 +2068,9 @@ function renderBar(p) {
           "</strong>" +
           button(
             "review-tool",
-            "Review waiting tool",
+            pending[0].awaitingQuestion
+              ? "Review question"
+              : "Review waiting tool",
             "inbox",
             pending[0].id,
             "outline small",
@@ -2053,7 +2078,11 @@ function renderBar(p) {
       : pending.length
         ? button(
             "inbox",
-            "Review waiting tools (" + pending.length.toLocaleString() + ")",
+            (pending.some((p) => p.awaitingQuestion)
+              ? "Review decisions ("
+              : "Review waiting tools (") +
+              pending.length.toLocaleString() +
+              ")",
             "inbox",
             "",
             "outline small",
@@ -2488,6 +2517,112 @@ function composerNotice(p, problem) {
     return "Inspect · Read-only tools (writes, edits and Bash disabled)";
   return "";
 }
+// Disclosure drafts never enter history, localStorage or the coding prompt.
+const jevDrafts = new Map();
+const jevExample = JSON.stringify(
+  {
+    state: { symptom: "The test times out before a response arrives." },
+    questions: {
+      plausible: {
+        type: "noul",
+        instructions: "Is a network delay plausible?",
+      },
+      cause: {
+        type: "choice",
+        instructions: "Which explanation best fits?",
+        criteria: { slow: "Slow network", unknown: "Insufficient evidence" },
+      },
+      impact: {
+        type: "score",
+        instructions: "How severe is the symptom?",
+        criteria: ["Cosmetic", "Blocking"],
+      },
+    },
+  },
+  null,
+  2,
+);
+function askJev() {
+  const id = selected,
+    credential = auth;
+  if (
+    !state.jev?.direct ||
+    mode !== "prompt" ||
+    item()?.running ||
+    item()?.kind !== "session"
+  )
+    return;
+  dialog(
+    "Ask Jev",
+    "<p>Only this JSON goes to TypeSafe after you review it. The answer stays in machine activity. Your coding draft is unchanged.</p>" +
+      '<label>State and named questions<textarea rows="16" spellcheck="false" name="batch" required></textarea></label>' +
+      '<p class="dim">Up to 8 questions and 32 KiB. Noul estimates yes probability. Choice selects a named option. Score uses ordered levels starting at zero.</p>' +
+      submit("Review disclosure"),
+    async ({ batch }) => {
+      if (
+        id !== selected ||
+        credential !== auth ||
+        !state.jev?.direct ||
+        mode !== "prompt"
+      )
+        return;
+      await update("ask-jev", {
+        id,
+        jevClient: true,
+        purpose: "code",
+        text: batch,
+      });
+      const d = state.live.dialogs[0];
+      if (id === selected && d?.method === "disclosure")
+        agentDialog({ id, token: state.live.turn, name: d.id });
+    },
+    true,
+  );
+  const field = $("#dialogForm textarea");
+  field.value = jevDrafts.get(id) ?? jevExample;
+  field.oninput = () => jevDrafts.set(id, field.value);
+}
+function jevSettings() {
+  const { jev, folder } = state,
+    id = selected,
+    credential = auth;
+  if (!owner() || !jev?.project) return;
+  const session = item().kind === "session";
+  dialog(
+    "TypeSafe · Ask Jev",
+    "<p>" +
+      esc(folder) +
+      "</p><p>https://api.typesafe.ai/v1/systemone · " +
+      esc(jev.model) +
+      " · " +
+      (jev.configured
+        ? "Dedicated key configured"
+        : "Set TYPESAFE_API_KEY on the server and restart") +
+      "</p>" +
+      "<p>Each direct batch requires Send once and may incur charges. Only the displayed state and questions are sent. Answers and usage remain in machine activity. Tool answers also return to the coding model.</p>" +
+      (!jev.trusted
+        ? "<p>Trust the project folder in settings first.</p>"
+        : "") +
+      (session
+        ? '<label><input name="disabled" type="checkbox" ' +
+          (jev.disabled ? "checked" : "") +
+          "> Disable for this session</label>"
+        : '<label><input type="checkbox" name="direct" ' +
+          (jev.directGrant ? "checked" : "") +
+          "> Enable direct questions for this project</label>") +
+      submit("Save Jev settings"),
+    async (data) => {
+      if (id !== selected || credential !== auth || state.folder !== folder)
+        throw new Error("Review the project again.");
+      await update("jev-settings", {
+        id,
+        folder,
+        name: jev.model,
+        jev: { direct: !!data.direct, disabled: !!data.disabled },
+      });
+    },
+  );
+}
 function renderComposer(p) {
   const canRun = worker(p),
     isRoom = p.kind === "session";
@@ -2556,6 +2691,8 @@ function renderComposer(p) {
     esc(label + ". " + audienceHint(p) + project + " " + keys),
   );
   let actions = "";
+  if (isRoom && canRun && !p.running && mode === "prompt" && state.jev?.direct)
+    actions += button("ask-jev", "Ask Jev", "", "", "secondary");
   if (p.running && canRun)
     actions += ib("abort", "Stop agent", "stop", turnControl(p.id), "danger");
   if (setup && owner()) {
@@ -2809,6 +2946,7 @@ function eventHTML(e, p) {
     e.kind === "prompt" &&
     (e.text.length > 800 || e.text.split("\n", 10).length >= 10);
   const tag = {
+    jev: "Advisory · " + e.detail,
     message: "Team message",
     prompt: "Prompt",
     assistant: "Agent",
@@ -2970,7 +3108,7 @@ function streamText(el, text) {
 }
 function reviewHTML(p) {
   const review = turnReview(state, p);
-  const changes =
+  const changesButton =
     worker(p) &&
     !p.running &&
     state.lastRun &&
@@ -2984,9 +3122,9 @@ function reviewHTML(p) {
         )
       : "";
   if (!review)
-    return changes
+    return changesButton
       ? '<div role="group" aria-label="Turn evidence">Turn linkage unknown</div>' +
-          changes
+          changesButton
       : "";
   const {
     outcome,
@@ -2996,18 +3134,125 @@ function reviewHTML(p) {
     failed,
     incomplete,
     reports,
+    checks = [],
+    suggestions = [],
+    review: reviewItems = [],
     drift,
+    changes,
     run,
   } = review;
+  const changed =
+    changes?.direct.length ||
+    changes?.observed.length ||
+    changes?.truncated ||
+    changes?.partial ||
+    changes?.incomplete;
+  const changeLine = (entry, label) =>
+    '<div class="record">' +
+    esc(
+      (label ? label + " · " : "") +
+        entry.path +
+        " · " +
+        entry.operation +
+        " · " +
+        entry.confidence +
+        (entry.complete ? "" : " · incomplete"),
+    ) +
+    "</div>";
   const observed = run?.paths.length || run?.partial || drift.length;
+  const outcomeLabel = (value) =>
+    value === "passed"
+      ? "Passed"
+      : value === "failed"
+        ? "Failed"
+        : value === "empty"
+          ? "No tests ran"
+          : value === "unknown"
+            ? "Activity unknown"
+            : value;
+  const checkLine = (entry) =>
+    '<div class="record">' +
+    esc(
+      outcomeLabel(entry.outcome) +
+        " · " +
+        entry.kind +
+        " · " +
+        entry.command +
+        " · " +
+        (entry.source === "configured" ? "configured" : "inferred") +
+        (entry.matched
+          ? " · matched path " + entry.matched
+          : entry.scope
+            ? " · scope " + entry.scope
+            : " · scope project") +
+        (entry.reason ? " · " + entry.reason : ""),
+    ) +
+    "</div>";
+  const reviewLine = (entry) =>
+    '<div class="record attention">' +
+    esc(
+      "Review warning · " +
+        entry.rule +
+        (entry.detail ? " · " + entry.detail : "") +
+        (entry.path
+          ? " · " + entry.path + (entry.line ? ":" + entry.line : "")
+          : "") +
+        " · " +
+        entry.confidence,
+    ) +
+    "</div>";
+  const suggestionLine = (entry) =>
+    '<div class="record">' +
+    esc(
+      (entry.kind || "check") +
+        " · " +
+        entry.command +
+        " · " +
+        (entry.source === "configured" ? "configured" : "inferred") +
+        (entry.path ? " · path " + entry.path : "") +
+        (entry.reason ? " · " + entry.reason : ""),
+    ) +
+    "</div>";
   const details =
-    reports.length || observed
+    reports.length ||
+    observed ||
+    changed ||
+    checks.length ||
+    reviewItems.length ||
+    suggestions.length
       ? "<details><summary>Evidence</summary>" +
         (reports.length
           ? "<strong>Recorded checks</strong>" +
             reports
               .map((text) => '<div class="record">' + esc(text) + "</div>")
               .join("")
+          : "") +
+        (checks.length
+          ? "<strong>Matched checks</strong>" + checks.map(checkLine).join("")
+          : "") +
+        (reviewItems.length
+          ? "<strong>Review warnings</strong>" +
+            reviewItems.map(reviewLine).join("")
+          : "") +
+        (suggestions.length
+          ? "<strong>Suggested checks</strong>" +
+            suggestions.map(suggestionLine).join("")
+          : "") +
+        (changed
+          ? "<strong>Changes</strong>" +
+            (changes.direct.length
+              ? "<div>Edited by a tool</div>" +
+                changes.direct.map((entry) => changeLine(entry)).join("")
+              : "") +
+            (changes.observed.length
+              ? "<div>Observed during commands</div>" +
+                changes.observed
+                  .map((entry) => changeLine(entry, "observed"))
+                  .join("")
+              : "") +
+            (changes.truncated || changes.partial || changes.incomplete
+              ? '<div class="attention">Change record incomplete. Some paths or observations may be missing or uncertain.</div>'
+              : "")
           : "") +
         (observed
           ? "<strong>Observed activity</strong>" +
@@ -3049,7 +3294,7 @@ function reviewHTML(p) {
       : "<span>No recorded checks</span>") +
     details +
     "</div>" +
-    changes
+    changesButton
   );
 }
 function renderChat(p, saved) {
@@ -3063,7 +3308,7 @@ function renderChat(p, saved) {
     '"></div><div class="blank"></div>' +
     '<div class="runReview"></div>' +
     '<article class="entry live"><div class="author"><img width="20" height="20" alt="" src="/waffle-20.svg"><h2>Bloodwaffle</h2><small><span class="liveStep"></span><span role="timer" aria-live="off"></span></small></div>' +
-    '<div class="body"></div><details><summary>Progress</summary><pre></pre></details></article>';
+    '<p class="liveAdvisory" hidden></p><div class="body"></div><details><summary>Progress</summary><pre></pre></details></article>';
   setHTML(el, layout);
   const changed = renderEvents(el.firstElementChild, p);
   setHTML(el.querySelector(".runReview"), reviewHTML(p));
@@ -3094,6 +3339,9 @@ function renderChat(p, saved) {
   if (p.running && !document.hidden && connected)
     clock.show(tail, live, activity(p, state)[0]);
   else clock.stop();
+  const advisory = tail.querySelector(".liveAdvisory");
+  advisory.hidden = !live.advisory;
+  advisory.textContent = live.advisory || "";
   // Only committed snapshots contain server-rendered Markdown. A growing
   // fence or link stays literal until that trusted fragment is available.
   streamText(tail.querySelector(".body"), live.partial);
@@ -3734,6 +3982,7 @@ function newSend(p, text) {
           files: [],
           ...(purpose && { purpose }),
         };
+  if (op === "prompt" && state.jev?.direct) body.jevClient = true;
   return {
     mode,
     body,
@@ -4240,6 +4489,7 @@ function itemMenu(p, trigger, creation = false) {
       if (!["document", "widget"].includes(p.kind) && owner()) {
         add("defaults", "Settings", "settings");
         add("coding", "Coding tools", "terminal");
+        add("run-limits", "Run limits", "settings");
       }
       if (p.id !== 1)
         add("privacy", p.isolated ? "Inherit access" : "Make private", "lock");
@@ -5166,6 +5416,7 @@ const settingsSections = {
   providers: "Providers",
   agent: "Agent",
   coding: "Coding tools",
+  "run-limits": "Run limits",
   people: "People and groups",
 };
 const compactSettings = matchMedia("(width < 760px)");
@@ -5185,7 +5436,7 @@ function settingsPanel(section, title, html, onSubmit = null) {
       link("devices") +
       (owner()
         ? "<h3>Workspace</h3>" +
-          ["defaults", "providers", "agent", "coding", "people"]
+          ["defaults", "providers", "agent", "coding", "run-limits", "people"]
             .map(link)
             .join("")
         : "") +
@@ -5341,6 +5592,7 @@ async function settings(
     else if (section === "providers") await providers(form);
     else if (section === "people") await openAccess(1, people);
     else if (section === "coding") await codingTools(row(1), form);
+    else if (section === "run-limits") await runLimits(row(1), form);
     else await defaults(row(1), form);
     if (
       previous?.focus &&
@@ -5453,6 +5705,83 @@ function modelDescription(id) {
         "</code>"
     : "No model available";
 }
+const checkKinds = ["test", "static", "lint", "syntax", "build", "check"];
+const checkRow = (recipe = {}, index = 0) =>
+  '<fieldset class="check-row" data-check-row>' +
+  "<legend>Check " +
+  (index + 1) +
+  "</legend>" +
+  '<label>Command<input name="check-command-' +
+  index +
+  '" value="' +
+  esc(recipe.command ?? "") +
+  '" maxlength="1024" required placeholder="npm test"></label>' +
+  '<label>Directory<input name="check-directory-' +
+  index +
+  '" value="' +
+  esc(recipe.directory ?? "") +
+  '" maxlength="256" placeholder="Project root"></label>' +
+  '<label>Path prefix<input name="check-prefix-' +
+  index +
+  '" value="' +
+  esc(recipe.prefix ?? "") +
+  '" maxlength="256" placeholder="Whole project"></label>' +
+  '<label>Kind<select name="check-kind-' +
+  index +
+  '">' +
+  checkKinds.map((kind) => opt(kind, kind, recipe.kind || "test")).join("") +
+  "</select></label>" +
+  button("remove-check", "Remove check", "close", "", "row danger") +
+  "</fieldset>";
+function checksEditor(data) {
+  const checks = Array.isArray(data.checks) ? data.checks : [];
+  const listings = Array.isArray(data.effectiveChecks)
+    ? data.effectiveChecks
+    : [];
+  return (
+    "<h3>Project checks</h3>" +
+    '<p class="dim">Literal foreground commands for this trusted project folder, scoped by directory and affected path prefix. They are suggestions and match completed runs only; nothing is started automatically.</p>' +
+    (data.checksError
+      ? '<p class="error" role="alert">' + esc(data.checksError) + "</p>"
+      : "") +
+    "<div data-check-rows>" +
+    checks.map(checkRow).join("") +
+    "</div>" +
+    button("add-check", "Add check", "plus", "", "outline") +
+    '<div aria-live="polite"><h3>Effective checks</h3>' +
+    (listings.length
+      ? listings
+          .map(
+            (entry) =>
+              '<div class="member" data-effective-check><div class="user"><strong>' +
+              esc(entry.command) +
+              "</strong><small>Kind: " +
+              esc(entry.kind) +
+              " · Source: " +
+              esc(entry.source) +
+              "</small><small>Directory: " +
+              esc(entry.directory || "project root") +
+              " · Path prefix: " +
+              esc(entry.prefix || "whole project") +
+              "</small><small>" +
+              esc(entry.reason || "Configured project check") +
+              " · " +
+              esc(entry.identity) +
+              "</small></div></div>",
+          )
+          .join("")
+      : '<p class="dim">No configured project checks. Built-in hints still apply.</p>') +
+    "</div>"
+  );
+}
+function readChecks(form) {
+  return Array.from(form.querySelectorAll("[data-check-row]")).map((row) => ({
+    command: row.querySelector('[name^="check-command-"]').value,
+    directory: row.querySelector('[name^="check-directory-"]').value,
+    prefix: row.querySelector('[name^="check-prefix-"]').value,
+    kind: row.querySelector('[name^="check-kind-"]').value,
+  }));
+}
 async function defaults(p, form) {
   const data = await api("share", { id: p.id });
   if (form && (!form.isConnected || !modal.open)) return;
@@ -5463,6 +5792,12 @@ async function defaults(p, form) {
     "</textarea></label>";
   const save = async (d) => {
     const current = $("#dialogForm");
+    const project = p.kind === "project";
+    if (project) {
+      for (const key of Object.keys(d)) {
+        if (key.startsWith("check-")) delete d[key];
+      }
+    }
     const fields = {
       id: p.id,
       model: data.model,
@@ -5482,6 +5817,11 @@ async function defaults(p, form) {
       } else fields.text = latest.instructions;
     }
     if (!current.isConnected || !modal.open) return;
+    if (project) {
+      const checks = readChecks(current);
+      if (JSON.stringify(checks) !== JSON.stringify(data.checks ?? []))
+        await api("checks", { id: p.id, checks });
+    }
     await update("defaults", fields);
     if (section) toast("Settings saved");
   };
@@ -5513,6 +5853,7 @@ async function defaults(p, form) {
           (data.trusted ? "checked" : "") +
           ">Load project instructions, skills and templates</label><p>Review these files first. They can tell the agent what to do. Changing the folder turns this off.</p>"
         : "") +
+      (p.kind === "project" ? checksEditor(data) : "") +
       '<label>Default model<select name="model" aria-describedby="modelSource">' +
       opt("", p.id === 1 ? "Server default" : "Inherit", data.model) +
       models
@@ -5559,6 +5900,23 @@ async function defaults(p, form) {
     folder.oninput = () => {
       modal.querySelector('[name="trust"]').checked = false;
     };
+  const checkRows = modal.querySelector("[data-check-rows]");
+  if (checkRows) {
+    const add = modal.querySelector('[data-act="add-check"]');
+    add.onclick = () => {
+      checkRows.insertAdjacentHTML(
+        "beforeend",
+        checkRow({}, checkRows.querySelectorAll("[data-check-row]").length),
+      );
+      $("#dialogForm").dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    checkRows.onclick = (event) => {
+      const remove = event.target.closest('[data-act="remove-check"]');
+      if (!remove) return;
+      remove.closest("[data-check-row]").remove();
+      $("#dialogForm").dispatchEvent(new Event("input", { bubbles: true }));
+    };
+  }
 }
 function workspaceCommands() {
   const commands = [];
@@ -5932,9 +6290,17 @@ function choices(trigger) {
       JSON.stringify(destination(state, overrides)) === displayed,
   );
 }
+function limitSummary(limits) {
+  return [
+    quantity(limits.requests, "request"),
+    quantity(limits.minutes, "active minute"),
+    limits.tokens ? quantity(limits.tokens, "token") : "No token threshold",
+  ].join(" · ");
+}
+
 function usageNote() {
   const u = state.usage;
-  if (!u?.contextWindow)
+  if (!u?.contextWindow && !u?.run && !state.limits)
     return '<p class="dim">No context estimate available.</p>';
   function counts(label, report) {
     const n = report.requests;
@@ -5966,20 +6332,44 @@ function usageNote() {
     }
     return parts.join(" · ");
   }
-  const lines = [counts("Last request", u)];
+  const lines = [];
+  if (state.limits)
+    lines.push("Current limits · " + limitSummary(state.limits));
+  if (u.run) {
+    const { limits, elapsedMs, reason } = u.run;
+    const attempts = (u.turn?.requests || 0) + (u.jev?.requests || 0);
+    lines.push(
+      "Run · " +
+        attempts +
+        " of " +
+        quantity(limits.requests, "request") +
+        " · " +
+        quantity(Math.floor(elapsedMs / 1000), "active second") +
+        " of " +
+        quantity(limits.minutes, "minute") +
+        (limits.tokens
+          ? " · " + quantity(limits.tokens, "token") + " threshold"
+          : ""),
+    );
+    if (reason) lines.push(reason);
+  }
+  if (u.contextWindow) lines.push(counts("Last request", u));
+  if (u.jev?.requests) lines.push(counts("Jev", u.jev));
   if (u.turn?.requests) lines.push(counts("Turn", u.turn));
   if (u.session?.requests) lines.push(counts("Session", u.session));
   const budget = [
     "Estimated input",
     u.estimatedInput == null ? "unknown" : quantity(u.estimatedInput, "token"),
-    "Context window " + quantity(u.contextWindow, "token"),
+    u.contextWindow
+      ? "Context window " + quantity(u.contextWindow, "token")
+      : "Context window unknown",
     "Output limit " +
       (u.outputLimit ? quantity(u.outputLimit, "token") : "unknown"),
   ];
   if (u.omitted) budget.push(quantity(u.omitted, "older message") + " omitted");
   if (u.shortened)
     budget.push(quantity(u.shortened, "tool result") + " shortened");
-  lines.push(budget.join(" · "));
+  if (u.contextWindow || u.estimatedInput) lines.push(budget.join(" · "));
   return lines
     .map((line) => '<p class="dim usage">' + esc(line) + "</p>")
     .join("");
@@ -6155,6 +6545,8 @@ function showToolPreview(container, blocks) {
   }
 }
 function toolQuestion(d) {
+  if (d.method === "select") return d.title;
+  if (d.method === "disclosure") return d.title;
   return (
     {
       "Allow bash?": "Run this command?",
@@ -6195,7 +6587,12 @@ function renderPendingReview(p) {
     }
     if (waitingTool(p)) {
       const d = state.live.dialogs[0];
-      const target = toolPreview(d)?.[0][1] || "Preview unavailable";
+      const target =
+        d.method === "select"
+          ? d.recipient
+          : d.method === "disclosure"
+            ? d.reason
+            : toolPreview(d)?.[0][1] || "Preview unavailable";
       html +=
         '<div class="line"><div class="summary"><strong>' +
         esc(toolQuestion(d)) +
@@ -6282,6 +6679,9 @@ function agentDialog(turn, review = null) {
   const folder = (review || state).folder;
   const matches = (entry) =>
     entry.id === turn.name &&
+    entry.method === d.method &&
+    entry.recipient === d.recipient &&
+    JSON.stringify(entry.options) === JSON.stringify(d.options) &&
     entry.message === d.message &&
     entry.reason === d.reason &&
     entry.title === d.title;
@@ -6298,16 +6698,27 @@ function agentDialog(turn, review = null) {
         state.folder === folder &&
         state.live.dialogs.some(matches));
   if (!d || !turn.token || !current()) return;
-  const control =
-    d.method === "select"
-      ? '<select name="text">' +
-        d.options.map((o) => opt(o, o, null)).join("") +
-        "</select>"
-      : d.method === "confirm"
-        ? ""
-        : '<textarea name="text" rows="4" aria-label="Response"></textarea>';
+  const disclosure = d.method === "disclosure";
   const confirm = d.method === "confirm";
-  const preview = confirm ? toolPreview(d) : [["Message", d.message]];
+  const question = d.method === "select";
+  const typed = !disclosure && state.capabilities?.includes("decisions");
+  if (!confirm && !question && !disclosure) return;
+  const control =
+    (question
+      ? '<label>Choose an option<select name="choice"><option value="">Choose…</option>' +
+        d.options.map((o) => opt(o, o, null)).join("") +
+        "</select></label>"
+      : "") +
+    (typed
+      ? "<label>" +
+        (question ? "Or enter your own answer" : "Reason for declining") +
+        ' (optional)<textarea name="text" rows="2"></textarea></label>'
+      : "");
+  const preview = disclosure
+    ? [["Exact outbound JSON", d.message]]
+    : confirm
+      ? toolPreview(d)
+      : [];
   const key = JSON.stringify([turn.id, turn.token, turn.name]);
   // Escape can dismiss the review while its response is still in flight.
   if (pendingApprovals.has(key)) return toast("Updating approvals…");
@@ -6315,16 +6726,27 @@ function agentDialog(turn, review = null) {
     confirm ? toolQuestion(d) : d.title || "Approval required",
     '<p class="approvalTime" role="timer"></p>' +
       '<p class="dim">' +
-      esc(row(turn.id).name + " · " + folder) +
+      esc(
+        row(turn.id).name +
+          " · " +
+          folder +
+          (d.recipient ? " · " + d.recipient : ""),
+      ) +
       "</p>" +
       (d.reason ? "<p>" + esc(d.reason) + "</p>" : "") +
       '<div class="toolPreview"></div>' +
       control,
-    button("agent-dialog-cancel", "Decline", "", "", "outline danger") +
+    button(
+      "agent-dialog-cancel",
+      disclosure ? "Cancel" : question ? "Skip" : "Decline",
+      "",
+      "",
+      question ? "outline" : "outline danger",
+    ) +
       (preview
         ? button(
             "agent-dialog-accept",
-            confirm ? "Allow once" : "Submit",
+            disclosure ? "Send once" : confirm ? "Allow once" : "Answer",
             "",
             "",
             "allow",
@@ -6333,7 +6755,36 @@ function agentDialog(turn, review = null) {
   );
   modal.classList.add("toolDecision");
   approvalIsCurrent = () => form.inert || current();
-  showToolPreview(form.querySelector(".toolPreview"), preview);
+  if (confirm || disclosure)
+    showToolPreview(form.querySelector(".toolPreview"), preview);
+  const choice = form.elements.namedItem("choice");
+  const field = form.elements.namedItem("text");
+  const accept = form.querySelector("[data-act=agent-dialog-accept]");
+  const decline = form.querySelector("[data-act=agent-dialog-cancel]");
+  if (field) {
+    const draft = decisionDrafts.get(turn.id);
+    if (draft?.key === key) {
+      field.value = draft.text;
+      if (choice) choice.value = draft.choice;
+    }
+    const update = (event) => {
+      if (choice && event?.target === choice && choice.value) field.value = "";
+      if (choice && event?.target === field && field.value) choice.value = "";
+      const long = new TextEncoder().encode(field.value).length > 1024;
+      field.setCustomValidity(long ? "Enter up to 1 KiB of text." : "");
+      if (question)
+        accept.disabled = long || !(choice.value || field.value.trim());
+      else decline.disabled = long;
+      decisionDrafts.set(turn.id, {
+        ...turn,
+        key,
+        text: field.value,
+        choice: choice?.value,
+      });
+    };
+    form.oninput = update;
+    update();
+  }
   function showTime() {
     if (!form.isConnected || !modal.open) return;
     const timer = form.querySelector(".approvalTime");
@@ -6350,16 +6801,30 @@ function agentDialog(turn, review = null) {
     setTimeout(showTime, Math.min(1000, deadline - performance.now()));
   }
   showTime();
-  form.querySelector("[data-act=agent-dialog-cancel]").onclick = (e) => {
+  decline.onclick = (e) => {
     e.stopPropagation();
-    run(() => respond(false));
+    run(() =>
+      respond(
+        false,
+        question ? "skip" : typed ? "decline" : undefined,
+        question ? "" : field?.value,
+      ),
+    );
   };
   if (preview)
-    form.querySelector("[data-act=agent-dialog-accept]").onclick = (e) => {
+    accept.onclick = (e) => {
       e.stopPropagation();
-      run(() => respond(true, form.elements.namedItem("text")?.value || ""));
+      run(() =>
+        question
+          ? respond(
+              false,
+              choice.value ? "answer" : "custom",
+              choice.value || field.value,
+            )
+          : respond(true),
+      );
     };
-  async function respond(flag, text = "") {
+  async function respond(flag, kind, text = "") {
     if (form.inert || !form.isConnected || !modal.open || credential !== auth)
       return;
     form.inert = true;
@@ -6383,15 +6848,17 @@ function agentDialog(turn, review = null) {
           "This approval is no longer active. Review the current turn.",
         );
       }
-      await execute(
-        turnRequest("dialog", {
-          id: turn.id,
-          turn: turn.token,
-          name: turn.name,
-          flag,
-          text,
-        }),
-      );
+      const decision = turnRequest("dialog", {
+        id: turn.id,
+        turn: turn.token,
+        name: turn.name,
+        kind,
+        flag,
+        text: disclosure && flag ? d.message : text,
+      });
+      if (disclosure) decision.kind = flag ? "send-once" : "cancel";
+      await execute(decision);
+      decisionDrafts.delete(turn.id);
       // Keep the form inert and the old approval behind the modal until
       // the session exposes the next decision, even if its title is identical.
       await refresh(true);
@@ -7318,6 +7785,7 @@ const placeActions = new Set([
   "versions",
   "defaults",
   "coding",
+  "run-limits",
   "privacy",
   "share",
 ]);
@@ -7620,9 +8088,19 @@ async function act(key, value, size, trigger) {
       if (p.id === 1) await settings("defaults");
       else await defaults(p);
       break;
+    case "run-limits":
+      if (p.id === 1) await settings("run-limits");
+      else await runLimits(p);
+      break;
     case "coding":
       if (p.id === 1) await settings("coding");
       else await codingTools(p);
+      break;
+    case "ask-jev":
+      askJev();
+      break;
+    case "jev-settings":
+      jevSettings();
       break;
     case "providers":
       await settings("providers");
@@ -8870,6 +9348,53 @@ $("#composer").addEventListener("drop", (e) => {
   run(() => attachLocal(files, id));
 });
 
+async function runLimits(p, form) {
+  const { limits, inheritedLimits, effectiveLimits } = await api("share", {
+    id: p.id,
+  });
+  if (form && (!form.isConnected || !modal.open)) return;
+  const render = form ? settingsPanel.bind(null, "run-limits") : dialog;
+  const field = (name, label, max) =>
+    "<label>" +
+    label +
+    '<input name="' +
+    name +
+    '" type="number" min="1" max="' +
+    max +
+    '" value="' +
+    (limits[name] || "") +
+    '"' +
+    (name === "tokens" ? ' placeholder="Optional"' : " required") +
+    "></label>";
+  render(
+    form ? "Run limits" : p.name + " · Run limits",
+    (p.id === 1
+      ? ""
+      : "<p>Inherited · " + limitSummary(inheritedLimits) + "</p>") +
+      "<p>Effective · " +
+      limitSummary(effectiveLimits) +
+      "</p>" +
+      field("requests", "Maximum requests", 80) +
+      field("minutes", "Active minutes", 60) +
+      field("tokens", "Token threshold", Number.MAX_SAFE_INTEGER) +
+      "<p>The lowest limits apply. Retries and verification count. Approval pauses active time. Lower limits apply to running turns. Increases apply to new turns.</p>" +
+      "<p>Leave tokens blank to inherit. The agent checks reported usage, estimated input and reserved output before sending. Missing counts stop further requests. Actual usage can exceed the threshold.</p>" +
+      submit("Save limits"),
+    async (d) => {
+      await update("run-limits", {
+        id: p.id,
+        limits: {
+          requests: Number(d.requests),
+          minutes: Number(d.minutes),
+          tokens: Number(d.tokens),
+        },
+      });
+      toast("Run limits updated");
+    },
+  );
+  if (!form) trackSettings($("#dialogForm"));
+}
+
 async function codingTools(p, form) {
   const { coding, effective } = await api("share", { id: p.id });
   if (form && (!form.isConnected || !modal.open)) return;
@@ -8969,6 +9494,12 @@ async function providers(form) {
           "</p></div>"
         : "") +
       rows +
+      (state.jev?.project && ["project", "session"].includes(item()?.kind)
+        ? button(
+            "jev-settings",
+            "TypeSafe · Ask Jev · " + (state.jev.direct ? "On" : "Off"),
+          )
+        : "") +
       (state.models.length
         ? button("provider-check", "Check connection", "link")
         : "") +

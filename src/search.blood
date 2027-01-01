@@ -245,15 +245,40 @@ struct ProjectMatch {
 struct ProjectResults {
     files: Vec<str> = []
     hits: Vec<ProjectMatch> = []
+    affected: Vec<AffectedSuggestion> = []
+    fallback: str = ""
+    target: str = ""
+    reason: str = ""
     partial: bool = false
     skipped: str = ""
 }
 
 @derive(Copy)
-struct ProjectQuery { files: bool, caseSensitive: bool, wholeWord: bool, useRegex: bool }
+struct ProjectQuery { files: bool, caseSensitive: bool, wholeWord: bool, useRegex: bool, affected: bool = false }
 
 fn project_search(a: ReviewInput, query: ProjectQuery, cancelled: std.sync.Atomic<bool>) -> ProjectResults needs { Native, std.sys.Fs } fails { Problem } {
     let root = a.base
+    if query.affected {
+        if !a.coding.read {
+            let target = ""
+            for raw in a.targets {
+                let path = std.text.strip_prefix(raw.trim(), "./") ?? raw.trim().clone()
+                if !path.is_empty() && !path.starts_with("/") && !path.contains("..") &&
+                    !path.split("/").contains("..") && !path.contains("\u{0}") {
+                    target = path.clone()
+                    break
+                }
+            }
+            return ProjectResults { target, reason: "File reading is disabled.", partial: true }
+        }
+        let catalog = project_catalog(root, a.dir, cancelled)
+        let opts = Settings { folder: root.clone(), coding: a.coding, checks: a.checks.clone(), trusted: a.trusted }
+        let analysis = affected_analysis(a.targets, catalog, opts, a.dir, cancelled)
+        let reason = analysis.reason.clone()
+        if catalog.partial && !reason.contains("project scan") { reason = if reason.is_empty() { "The project scan is incomplete." } else { "${reason} The project scan is incomplete." } }
+        return ProjectResults { affected: analysis.items, fallback: analysis.fallback,
+            target: analysis.target, reason, partial: catalog.partial || analysis.partial }
+    }
     if query.files {
         let catalog = project_catalog(root, a.dir, cancelled)
         let result = ProjectResults { partial: catalog.partial }

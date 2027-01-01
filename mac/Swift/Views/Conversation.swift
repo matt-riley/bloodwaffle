@@ -189,8 +189,14 @@ struct Conversation: View {
                             entries(rows.prefix(openingCount))
                             LazyVStack(alignment: .leading, spacing: 24) {
                                 entries(rows.dropFirst(openingCount))
-                                if place.running && (!state.live.partial.isEmpty || !state.live.progress.isEmpty) {
+                                if place.running && (!state.live.partial.isEmpty || !state.live.progress.isEmpty || !(state.live.advisory ?? "").isEmpty) {
                                     VStack(alignment: .leading, spacing: 12) {
+                                        if let advisory = state.live.advisory, !advisory.isEmpty {
+                                            Text(verbatim: advisory)
+                                                .font(textSize.metadata)
+                                                .foregroundStyle(Reading.secondary)
+                                                .fixtureTarget("liveAdvisory")
+                                        }
                                         if !state.live.partial.isEmpty {
                                             MarkdownText(source: state.live.partial, streaming: true)
                                         }
@@ -454,7 +460,7 @@ private struct EntryView: View {
                     Text("The model may have received this message. Sending it again could duplicate work. Review the text before sending.")
                 }
             }
-            if entry.isPrompt && !entry.detail.isEmpty {
+            if (entry.isPrompt || entry.kind == "jev") && !entry.detail.isEmpty {
                 Text(entry.detail).font(textSize.metadata).foregroundStyle(Reading.secondary)
             }
         }

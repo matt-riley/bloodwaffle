@@ -1,5 +1,27 @@
 import Foundation
 
+package struct ChangeItem: Identifiable, Equatable {
+    package let path, operation, confidence, origin: String
+    package let complete: Bool
+    package var id: String { "\(origin):\(path):\(operation)" }
+}
+
+package struct CheckItem: Identifiable, Equatable {
+    package let command, kind, outcome, scope, source, reason, matched: String
+    package var id: String { "\(command):\(kind):\(outcome):\(matched)" }
+}
+
+package struct ReviewItem: Identifiable, Equatable {
+    package let path, rule, detail, confidence: String
+    package let line: Int
+    package var id: String { "\(path):\(line):\(rule):\(detail)" }
+}
+
+package struct CheckSuggestion: Identifiable, Equatable {
+    package let path, command, kind, source, reason: String
+    package var id: String { "\(path):\(command):\(kind)" }
+}
+
 package struct TurnReview: Identifiable {
     package let id: UInt64
     package let outcome: Activity
@@ -7,17 +29,52 @@ package struct TurnReview: Identifiable {
     package let staticSufficient: Bool
     package let reports, drift: [String]
     package let staticOnly, failed, incomplete: Bool
+    package let changeDirect, changeObserved: [ChangeItem]
+    package let changeIncomplete: Bool
+    package let checks: [CheckItem]
+    package let review: [ReviewItem]
+    package let suggestions: [CheckSuggestion]
     package let run: Snapshot.RunFiles?
+
+    private struct ChangeEntry: Decodable {
+        let path, operation, confidence, origin: String
+        let complete: Bool?
+    }
+
+    private struct ChangeDetail: Decodable {
+        let direct, observed: [ChangeEntry]
+        let truncated, partial: Bool?
+    }
+
+    private struct CheckEntry: Decodable {
+        let command, kind, outcome: String?
+        let scope, source, reason, matched: String?
+    }
+
+    private struct ReviewEntry: Decodable {
+        let path, rule, detail, confidence: String?
+        let line: Int?
+    }
+
+    private struct SuggestionEntry: Decodable {
+        let path, command, kind, source, reason: String?
+    }
 
     private struct StructuredSummary: Decodable {
         let result, evidence: String
         let staticOnly: [String]?
         let failed, incomplete: Bool?
+        let checks: [CheckEntry]?
+        let review: [ReviewEntry]?
+        let suggestions: [SuggestionEntry]?
     }
 
     private struct ParsedSummary {
         let result, evidence: String
         let staticOnly, failed, incomplete: Bool
+        let checks: [CheckItem]
+        let review: [ReviewItem]
+        let suggestions: [CheckSuggestion]
     }
 
     private static let validResults: Set<String> = [
@@ -29,7 +86,7 @@ package struct TurnReview: Identifiable {
     // legacy verification events that lack structured JSON detail.
     private static let gaps = [
         "Unverified · ", "No tests ran · ", "Exited successfully, test count unknown · ",
-        "No recognised check · ", "Review debug markers · ", "Partial scan."
+        "No recognised check · ", "Review debug markers · ", "Review warning · ", "Partial scan."
     ]
 
     private static func parse(_ entry: Entry) -> ParsedSummary {
@@ -39,15 +96,34 @@ package struct TurnReview: Identifiable {
            validResults.contains(decoded.result), validEvidence.contains(decoded.evidence) {
             let failed = decoded.failed == true || decoded.result == "failed"
             let staticOnly = decoded.result == "static_only" || (decoded.staticOnly?.isEmpty == false)
-            let incomplete = decoded.incomplete == true || failed || staticOnly
+            let checks = (decoded.checks ?? []).map { item in
+                CheckItem(command: item.command ?? "", kind: item.kind ?? "",
+                          outcome: item.outcome ?? "", scope: item.scope ?? "",
+                          source: item.source ?? "", reason: item.reason ?? "",
+                          matched: item.matched ?? "")
+            }
+            let review = (decoded.review ?? []).map { item in
+                ReviewItem(path: item.path ?? "", rule: item.rule ?? "",
+                           detail: item.detail ?? "",
+                           confidence: (item.confidence?.isEmpty == false) ? item.confidence! : "high",
+                           line: item.line ?? 0)
+            }
+            let suggestions = (decoded.suggestions ?? []).map { item in
+                CheckSuggestion(path: item.path ?? "", command: item.command ?? "",
+                                kind: item.kind ?? "", source: item.source ?? "",
+                                reason: item.reason ?? "")
+            }
+            let incomplete = decoded.incomplete == true || failed || staticOnly || !review.isEmpty
             return ParsedSummary(result: decoded.result, evidence: decoded.evidence,
-                                 staticOnly: staticOnly, failed: failed, incomplete: incomplete)
+                                 staticOnly: staticOnly, failed: failed, incomplete: incomplete,
+                                 checks: checks, review: review, suggestions: suggestions)
         }
         let lines = entry.text.split(separator: "\n")
         let failed = lines.contains { $0.hasPrefix("Failed · ") }
         let gap = lines.contains { line in gaps.contains { line.hasPrefix($0) } }
         return ParsedSummary(result: "none", evidence: "none", staticOnly: false,
-                             failed: failed, incomplete: failed || gap)
+                             failed: failed, incomplete: failed || gap,
+                             checks: [], review: [], suggestions: [])
     }
 
     package init?(events: ArraySlice<Entry>, run: Snapshot.RunFiles?) {
@@ -61,7 +137,36 @@ package struct TurnReview: Identifiable {
         let verifications = machine.filter { $0.kind == "verification" }
         reports = verifications.map(\.text)
         let summaries = verifications.map(Self.parse)
+        checks = summaries.flatMap(\.checks)
+        review = summaries.flatMap(\.review)
+        suggestions = summaries.flatMap(\.suggestions)
         drift = machine.filter { $0.kind == "drift" }.map(\.text)
+        var direct: [ChangeItem] = [], observed: [ChangeItem] = []
+        var missingChangeDetail = false, truncated = false, partial = false
+        for entry in machine where entry.kind == "changes" {
+            let trimmed = entry.detail.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, let data = trimmed.data(using: .utf8),
+                  let decoded = try? JSONDecoder().decode(ChangeDetail.self, from: data) else {
+                missingChangeDetail = true
+                continue
+            }
+            for item in decoded.direct {
+                direct.append(ChangeItem(path: item.path, operation: item.operation,
+                                         confidence: item.confidence, origin: item.origin,
+                                         complete: item.complete ?? true))
+            }
+            for item in decoded.observed {
+                observed.append(ChangeItem(path: item.path, operation: item.operation,
+                                           confidence: item.confidence, origin: item.origin,
+                                           complete: item.complete ?? true))
+            }
+            truncated = truncated || decoded.truncated == true
+            partial = partial || decoded.partial == true
+        }
+        changeDirect = direct
+        changeObserved = observed
+        changeIncomplete = missingChangeDetail || truncated || partial ||
+            direct.contains { !$0.complete } || observed.contains { !$0.complete }
         failed = summaries.contains(where: \.failed)
         staticOnly = summaries.contains(where: \.staticOnly)
         evidence = if summaries.contains(where: { $0.evidence == "tests" }) { "tests" }

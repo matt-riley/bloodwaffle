@@ -46,7 +46,7 @@ package final class SettingsNavigation: NSObject, NSWindowDelegate {
     package func requestClose() { request(.close) }
 
     package func clearUnavailableScope() {
-        guard page == .defaults || page == .tools,
+        guard page == .defaults || page == .tools || page == .runLimits,
               store?.snapshot?.place(scope)?.canWrite != true else { return }
         dirty = false
         working = false

@@ -24,6 +24,10 @@ struct NativeIntegration {
         precondition(WorkspaceAPI(link: "http://127.0.0.1:8798/#owner=short") == nil)
         guard let link = readLine(), let api = WorkspaceAPI(link: link) else { exit(1) }
         try await api.signIn()
+        if scenario == "--jev", let project = readLine(), let batch = readLine() {
+            try await verifyJev(api: api, project: project, batch: batch)
+            return
+        }
         if let scenario, ["--suggestions", "--git-changes", "--git-sync"].contains(scenario) {
             guard let folder = readLine() else { exit(1) }
             switch scenario {
@@ -387,6 +391,16 @@ struct NativeIntegration {
         try await wait("saved defaults") { store.draft?.model == "localtest/alternate" }
         let persisted = try await api.settings(for: space)
         precondition(persisted == defaults)
+        // After a successful save, a failed refresh must leave a clean, usable form.
+        var savedLimits = persisted
+        var fields = RunLimitFields(persisted.limits)
+        fields.requests = "7"
+        fields.minutes = "10"
+        fields.tokens = "25000"
+        let limitsCommand = try fields.command(for: space)
+        savedLimits.commitRunLimits(limitsCommand.limits)
+        precondition(RunLimitFields(savedLimits.limits) == fields)
+        precondition(savedLimits.effectiveLimits == nil)
         defaults.coding.own = true
         defaults.coding.bash = false
         defaults.coding.confirm = true

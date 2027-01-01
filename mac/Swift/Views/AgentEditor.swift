@@ -15,9 +15,11 @@ struct AgentEditor: View {
     @State private var picking = false
     @State private var lines = ""
     @State private var bytes = ""
+    @State private var run = RunLimitFields(nil)
 
     private var changed: Bool {
         guard let original, let edited else { return false }
+        if page == .runLimits { return run != RunLimitFields(original.limits) }
         return original != edited || lines != String(original.coding.maxLines) || bytes != String(original.coding.maxBytes)
     }
 
@@ -27,6 +29,7 @@ struct AgentEditor: View {
                 let value = Binding(get: { edited ?? original }, set: { edited = $0 })
                 Form {
                     if page == .defaults { defaults(value) }
+                    else if page == .runLimits { runLimits(original) }
                     else { tools(value.coding) }
                 }
                 .formStyle(.grouped)
@@ -134,6 +137,7 @@ struct AgentEditor: View {
             }
         }
 
+        if place.kind == "project" { projectChecks(value) }
         Section {
             TextEditor(text: value.instructions).font(.body).frame(minHeight: 80)
                 .accessibilityLabel("Instructions")
@@ -141,6 +145,69 @@ struct AgentEditor: View {
             Text("Instructions")
         } footer: {
             Text("The agent uses these alongside inherited instructions on its next turn.")
+        }
+    }
+
+    @ViewBuilder private func projectChecks(_ value: Binding<AgentSettings>) -> some View {
+        let settings = value.wrappedValue
+        Section {
+            if !settings.checksError.isEmpty {
+                Text(settings.checksError).font(.callout).foregroundStyle(.red)
+            }
+            ForEach(Array(settings.checks.indices), id: \.self) { index in
+                let recipe = Binding(
+                    get: { value.wrappedValue.checks[index] },
+                    set: { value.wrappedValue.checks[index] = $0 }
+                )
+                VStack(alignment: .leading, spacing: 6) {
+                    TextField("Command", text: recipe.command, prompt: Text("npm test"))
+                    TextField("Directory", text: recipe.directory, prompt: Text("Project root"))
+                    TextField("Path prefix", text: recipe.prefix, prompt: Text("Whole project"))
+                    Picker("Kind", selection: recipe.kind) {
+                        ForEach(["test", "static", "lint", "syntax", "build", "check"], id: \.self) {
+                            Text($0).tag($0)
+                        }
+                    }
+                    Button("Remove check", role: .destructive) {
+                        value.wrappedValue.checks.remove(at: index)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+            Button("Add check") {
+                value.wrappedValue.checks.append(CheckRecipe())
+            }
+            .disabled(settings.checks.count >= 16)
+        } header: {
+            Text("Project checks")
+        } footer: {
+            Text("Literal foreground commands scoped by directory and affected path prefix. They only suggest or match completed runs; nothing starts automatically. Up to 16 entries.")
+        }
+        Section {
+            if settings.effectiveChecks.isEmpty {
+                Text("No configured project checks. Built-in hints still apply.")
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(settings.effectiveChecks, id: \.identity) { entry in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(entry.command).fontDesign(.monospaced).textSelection(.enabled)
+                        Text("Kind: \(entry.kind) · Source: \(entry.source)")
+                            .font(.callout).foregroundStyle(.secondary)
+                        Text("Directory: \(entry.directory.isEmpty ? "project root" : entry.directory) · Path prefix: \(entry.prefix.isEmpty ? "whole project" : entry.prefix)")
+                            .font(.callout).foregroundStyle(.secondary)
+                        if let reason = entry.reason, !reason.isEmpty {
+                            Text(reason + " · " + entry.identity)
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }.padding(.vertical, 2)
+                }
+            }
+        } header: {
+            Text("Effective checks")
+        } footer: {
+            if !settings.checksActive && !settings.checks.isEmpty {
+                Text("Saved checks stay inactive until this project is trusted.")
+            }
         }
     }
 
@@ -168,7 +235,31 @@ struct AgentEditor: View {
         }
     }
 
+    @ViewBuilder private func runLimits(_ settings: AgentSettings) -> some View {
+        if settings.limits != nil {
+            if let limits = settings.effectiveLimits {
+                Section {
+                    if place.id != 1, let inherited = settings.inheritedLimits {
+                        LabeledContent("Inherited", value: inherited.summary)
+                    }
+                    LabeledContent("Effective", value: limits.summary)
+                }
+            }
+            Section {
+                TextField("Maximum requests", text: $run.requests)
+                TextField("Active minutes", text: $run.minutes)
+                TextField("Token threshold", text: $run.tokens, prompt: Text("Optional"))
+            } footer: {
+                Text("The lowest limits apply. Retries and verification count. Approval pauses active time. Lower limits apply to running turns. Increases apply to new turns.")
+                Text("Leave tokens blank to inherit. The agent checks reported usage, estimated input and reserved output before sending. Missing counts stop further requests. Actual usage can exceed the threshold.")
+            }
+        } else {
+            Text("This server does not support run limits.")
+        }
+    }
+
     private func reset(_ settings: AgentSettings) {
+        run = RunLimitFields(settings.limits)
         edited = settings
         original = settings
         lines = String(settings.coding.maxLines)
@@ -198,7 +289,11 @@ struct AgentEditor: View {
             navigation?.finishSave(success: committed)
         }
         do {
-            if page == .tools {
+            if page == .runLimits {
+                let command = try run.command(for: place)
+                try await store.configure(command)
+                value.commitRunLimits(command.limits)
+            } else if page == .tools {
                 if value.coding.own {
                     guard let lineLimit = Int(lines), (100...100000).contains(lineLimit),
                           let byteLimit = Int(bytes), (4096...10485760).contains(byteLimit) else {
@@ -212,6 +307,9 @@ struct AgentEditor: View {
                 if let state = store.snapshot, let message = value.choiceError(in: state),
                    value.model != original?.model || value.thinking != original?.thinking {
                     throw ClientError.rejected(message)
+                }
+                if place.kind == "project" && value.checks != original?.checks {
+                    try await store.configure(value.checksCommand(for: place))
                 }
                 try await store.configure(value.defaultsCommand(for: place))
             }

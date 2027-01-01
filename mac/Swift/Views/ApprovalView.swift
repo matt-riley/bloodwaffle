@@ -8,7 +8,8 @@ struct PendingToolReview: View {
         let pending = store.snapshot?.awaitingReview.filter(\.needsToolReview) ?? []
         if let first = pending.first {
             HStack {
-                Label("Tool approval", systemImage: "hand.raised.fill").foregroundStyle(Reading.attention)
+                Label(pending.contains(where: { $0.awaitingQuestion == true }) ? "Decision" : "Tool approval",
+                      systemImage: "hand.raised.fill").foregroundStyle(Reading.attention)
                 if pending.count == 1 {
                     Text(verbatim: first.name).lineLimit(1)
                     Spacer()
@@ -114,7 +115,9 @@ struct ApprovalView: View {
     let review: ToolDecisionReview
     var collapse: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
+    @State private var choice = ""
     @State private var response = ""
+    private var question: Bool { review.decision.method == "select" }
     @FocusState private var laterFocused: Bool
 
     var body: some View {
@@ -141,12 +144,31 @@ struct ApprovalView: View {
             }
         }
         .foregroundStyle(Reading.text)
-        .onAppear { if collapse == nil { laterFocused = true } }
+        .onAppear {
+            if collapse == nil { laterFocused = true }
+            if let draft = store.decisionDrafts[review.session], draft.turn == review.turn, draft.id == review.id {
+                choice = draft.choice
+                response = draft.text
+            }
+        }
+        .onChange(of: choice) { saveDraft() }
+        .onChange(of: response) { saveDraft() }
+    }
+
+    private func saveDraft() {
+        guard review.matches(store.detail) else { return }
+        var draft = DecisionDraft(review)
+        draft.choice = choice
+        draft.text = response
+        store.decisionDrafts[review.session] = draft
     }
 
     private var evidence: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(verbatim: review.folder).foregroundStyle(Reading.secondary).textSelection(.enabled)
+            if let recipient = review.decision.recipient, !recipient.isEmpty {
+                Text(verbatim: recipient).foregroundStyle(Reading.secondary)
+            }
             if !review.decision.reason.isEmpty {
                 Label(review.decision.reason, systemImage: "exclamationmark.triangle")
                     .fixedSize(horizontal: false, vertical: true)
@@ -154,7 +176,15 @@ struct ApprovalView: View {
             if review.tool == "bash" {
                 Text("Shell commands can access files outside this folder.").foregroundStyle(Reading.secondary)
             }
-            if review.decision.message.isEmpty || ToolInput.isWithheld(review.decision.message) {
+            if question {
+                Picker("Choose an option", selection: $choice) {
+                    Text("Choose…").tag("")
+                    ForEach(review.decision.options, id: \.self) { Text(verbatim: $0).tag($0) }
+                }
+                .disabled(!response.isEmpty)
+            } else if review.decision.method == "disclosure" {
+                CodeSection(title: "Exact outbound JSON", text: review.decision.message)
+            } else if review.decision.message.isEmpty || ToolInput.isWithheld(review.decision.message) {
                 Label("Arguments withheld", systemImage: "lock")
             } else if !review.canSubmit {
                 Label("A complete preview is unavailable. You can decline this request.", systemImage: "exclamationmark.triangle")
@@ -171,13 +201,11 @@ struct ApprovalView: View {
             } else {
                 ToolArguments(name: review.tool, raw: review.decision.message, input: review.input)
             }
-            if review.decision.method == "select" {
-                Picker("Answer", selection: $response) {
-                    Text("Choose…").tag("")
-                    ForEach(review.decision.options, id: \.self) { Text(verbatim: $0).tag($0) }
-                }
-            } else if review.decision.method != "confirm" {
-                TextField("Response", text: $response, axis: .vertical)
+            if review.decision.method != "disclosure", store.detail?.supportsDecisions == true {
+                TextField(question ? "Or enter your own answer (optional)" : "Reason for declining (optional)",
+                          text: $response, axis: .vertical)
+                    .disabled(!choice.isEmpty)
+                if response.utf8.count > 1024 { Text("Enter up to 1 KiB of text.").foregroundStyle(.red) }
             }
         }
         .fixtureTarget("evidence")
@@ -193,11 +221,13 @@ struct ApprovalView: View {
             Spacer()
             if store.offline != nil { Text("Offline").foregroundStyle(Reading.secondary) }
             Group {
-                ReviewAction(title: "Decline", destructive: true) { submit(false) }.fixtureTarget("decline")
+                ReviewAction(title: review.decision.method == "disclosure" ? "Cancel" : question ? "Skip" : "Decline", destructive: !question) { submit(false) }
+                    .fixtureTarget("decline").disabled(!question && response.utf8.count > 1024)
                 if review.canSubmit {
-                    ReviewAction(title: review.decision.method == "confirm" ? "Allow once" : "Submit") { submit(true) }
+                    ReviewAction(title: review.decision.method == "disclosure" ? "Send once" : question ? "Answer" : "Allow once") { submit(true) }
                         .fixtureTarget("approve")
-                        .disabled(review.decision.method == "select" && response.isEmpty)
+                        .disabled(question && (response.utf8.count > 1024 ||
+                            (choice.isEmpty && response.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)))
                 }
             }
             .disabled(!store.canAnswer(review))
@@ -213,7 +243,9 @@ struct ApprovalView: View {
     private func submit(_ allow: Bool) {
         Task {
             guard store.canAnswer(review) else { return }
-            await store.respond(in: review.session, to: review.decision, allow: allow, text: response, turn: review.turn)
+            let text = question && !choice.isEmpty ? choice : response
+            await store.respond(in: review.session, to: review.decision, allow: allow, text: text,
+                                turn: review.turn, custom: question && choice.isEmpty)
             close()
         }
     }

@@ -6417,6 +6417,215 @@ test("file-scoped repository maps do not repeat a filename as a folder", async (
   await done(id);
   assert.match(requests[1].at(-1).content, /^src\/item\.js$/m);
 });
+test("verification warns about changed checks beside a successful run without changing the outcome", async (t) => {
+  const { call, dir, done, folder, requests } = await agent(t, {
+    toolPath: true,
+    respond: ({ messages }) => {
+      const prompt = messages.at(-1).content;
+      if (prompt === "Add skip")
+        return {
+          calls: [
+            { name: "read", args: { path: "tests/app.test.js" } },
+            {
+              name: "edit",
+              args: {
+                path: "tests/app.test.js",
+                edits: [
+                  {
+                    oldText: 'test("existing"',
+                    newText: 'test.skip("existing"',
+                  },
+                ],
+              },
+            },
+            {
+              name: "bash",
+              args: { command: "node --test tests/app.test.js" },
+            },
+          ],
+        };
+      if (prompt === "Shell skip")
+        return {
+          calls: [
+            {
+              name: "bash",
+              args: {
+                command:
+                  'printf \'test.skip("existing", () => {});\\ntest("bounds", () => { expect(count).toBeGreaterThan(1); });\\nit.only("new", () => {});\\n\' > tests/app.test.js',
+              },
+            },
+            {
+              name: "bash",
+              args: { command: "node --test tests/app.test.js" },
+            },
+          ],
+        };
+      if (prompt === "Reduce threshold")
+        return {
+          calls: [
+            { name: "read", args: { path: "tests/app.test.js" } },
+            {
+              name: "edit",
+              args: {
+                path: "tests/app.test.js",
+                edits: [
+                  {
+                    oldText: "expect(count).toBeGreaterThan(5);",
+                    newText: "expect(count).toBeGreaterThan(1);",
+                  },
+                ],
+              },
+            },
+            {
+              name: "bash",
+              args: { command: "node --test tests/app.test.js" },
+            },
+          ],
+        };
+      return { text: "Done." };
+    },
+  });
+  await writeFile(join(folder, "package.json"), '{"name":"review-demo"}\n');
+  await mkdir(join(folder, "tests"));
+  await writeFile(
+    join(folder, "tests/app.test.js"),
+    'test("existing", () => {});\ntest("bounds", () => { expect(count).toBeGreaterThan(5); });\n',
+  );
+  await mkdir(join(dir, "../tools"));
+  await writeFile(
+    join(dir, "../tools/node"),
+    '#!/bin/sh\necho "# tests 1"\necho "# pass 1"\necho "# fail 0"\nexit 0\n',
+    { mode: 0o700 },
+  );
+
+  let before = requests.length;
+  let { id } = await call("prompt", { id: 2, text: "Add skip" });
+  let approval = await until(
+    async () => (await call("state", { id })).live.dialogs[0],
+  );
+  await call("dialog", { id, name: approval.id, flag: true });
+  let state = await done(id);
+  let ev = state.events.find((e) => e.kind === "verification");
+  assert.match(
+    ev.text,
+    /Passed · project tests · node --test tests\/app\.test\.js/,
+  );
+  assert.match(
+    ev.text,
+    /Review warning · test\.skip · "tests\/app\.test\.js:1" · high/,
+  );
+  let detail = JSON.parse(ev.detail);
+  assert.equal(detail.result, "tested");
+  assert.equal(detail.evidence, "tests");
+  assert.equal(detail.failed, false);
+  assert.equal(detail.incomplete, true);
+  assert.equal(detail.review[0].rule, "test.skip");
+  assert.equal(detail.review[0].path, "tests/app.test.js");
+  assert.equal(detail.review[0].line, 1);
+  let reminders = requests
+    .slice(before)
+    .filter((ms) => /Verification reminder/.test(ms.at(-1).content));
+  assert.equal(reminders.length, 1);
+  assert.match(reminders[0].at(-1).content, /Review the changed checks/);
+
+  before = requests.length;
+  ({ id } = await call("prompt", { id: 2, text: "Reduce threshold" }));
+  approval = await until(
+    async () => (await call("state", { id })).live.dialogs[0],
+  );
+  await call("dialog", { id, name: approval.id, flag: true });
+  state = await done(id);
+  ev = state.events.find((e) => e.kind === "verification");
+  assert.match(
+    ev.text,
+    /Passed · project tests · node --test tests\/app\.test\.js/,
+  );
+  assert.match(
+    ev.text,
+    /Review warning · threshold · toBeGreaterThan · "tests\/app\.test\.js:2" · high/,
+  );
+  detail = JSON.parse(ev.detail);
+  assert.equal(detail.result, "tested");
+  assert.equal(detail.failed, false);
+  assert.equal(detail.review.length, 1);
+  assert.equal(detail.review[0].rule, "threshold");
+
+  before = requests.length;
+  ({ id } = await call("prompt", { id: 2, text: "Shell skip" }));
+  for (let i = 0; i < 2; i++) {
+    approval = await until(
+      async () => (await call("state", { id })).live.dialogs[0],
+    );
+    await call("dialog", { id, name: approval.id, flag: true });
+  }
+  state = await done(id);
+  ev = state.events.find((e) => e.kind === "verification");
+  assert.match(
+    ev.text,
+    /Passed · project tests · node --test tests\/app\.test\.js/,
+  );
+  assert.match(
+    ev.text,
+    /Review warning · it\.only · "tests\/app\.test\.js:3" · possible/,
+  );
+  detail = JSON.parse(ev.detail);
+  assert.equal(detail.result, "tested");
+  assert.equal(detail.review[0].rule, "it.only");
+  assert.equal(detail.review[0].confidence, "possible");
+});
+
+test("project check mappings validate scopes and expose responsible effective listings", async (t) => {
+  const { call, api, token, folder } = await agent(t);
+  await call("defaults", { id: 2, folder, flag: true });
+  const checks = [
+    { command: "npm test", directory: "", prefix: "tests", kind: "test" },
+  ];
+  await call("checks", { id: 2, checks });
+  let share = await call("share", { id: 2 });
+  assert.deepEqual(share.checks, checks);
+  assert.equal(share.checksActive, true);
+  assert.equal(share.checksError, "");
+  assert.equal(share.effectiveChecks.length, 1);
+  assert.equal(share.effectiveChecks[0].source, "configured");
+  assert.equal(share.effectiveChecks[0].prefix, "tests");
+  assert.equal(share.effectiveChecks[0].kind, "test");
+  for (const invalid of [
+    [
+      {
+        command: "npm test",
+        directory: "",
+        prefix: "../outside",
+        kind: "test",
+      },
+    ],
+    [
+      {
+        command: "npm test; echo ok",
+        directory: "",
+        prefix: "tests",
+        kind: "test",
+      },
+    ],
+    [
+      { command: "npm test", directory: "", prefix: "tests", kind: "test" },
+      { command: "npm test", directory: "", prefix: "tests", kind: "test" },
+    ],
+    [
+      { command: "npm test", directory: "", prefix: "tests", kind: "test" },
+      { command: "npm run lint", directory: "", prefix: "tests", kind: "lint" },
+    ],
+  ])
+    await api(token, { op: "checks", id: 2, checks: invalid }, 400);
+  await call("defaults", { id: 2, folder, flag: false });
+  share = await call("share", { id: 2 });
+  assert.equal(share.checksActive, false);
+  assert.equal(share.effectiveChecks[0].source, "configured");
+  assert.match(
+    share.effectiveChecks[0].reason,
+    /Inactive until project trust is enabled/,
+  );
+});
+
 test("verification reports only new debug lines, with locations", async (t) => {
   const { folder, call, done } = await agent(t, {
     respond: (_, turn) =>
@@ -9118,6 +9327,63 @@ test("project search tickets coalesce by panel, cancel and recheck machine acces
   assert.ok(await start());
 });
 
+test("affected test search follows imports and stops without read permission", async (t) => {
+  const { call, folder } = await agent(t);
+  await mkdir(join(folder, "src"), { recursive: true });
+  await mkdir(join(folder, "tests"), { recursive: true });
+  await writeFile(
+    join(folder, "package.json"),
+    '{"scripts":{"test":"node --test"}}\n',
+  );
+  await writeFile(join(folder, "src/util.ts"), "export const value = 1;\n");
+  await writeFile(
+    join(folder, "src/barrel.ts"),
+    'export { value } from "./util";\n',
+  );
+  await writeFile(
+    join(folder, "tests/direct.test.ts"),
+    'import { value } from "../src/barrel";\n',
+  );
+  await call("defaults", { id: 2, folder, flag: true });
+  const project = (await call("state", { id: 2 })).folder;
+  await call("coding", {
+    id: 1,
+    coding: { own: true, read: true, write: true, edit: true, bash: true },
+  });
+  await call("checks", {
+    id: 2,
+    checks: [
+      { command: "npm test", directory: "", prefix: "tests", kind: "test" },
+    ],
+  });
+  const query = {
+    op: "project-search",
+    id: 2,
+    folder: project,
+    kind: "affected",
+    name: "affected",
+    path: "src/util.ts",
+  };
+  const result = await call("project-search", query);
+  assert.equal(result.target, "src/util.ts");
+  assert.equal(result.partial, false);
+  assert.deepEqual(
+    result.affected.map((item) => [item.path, item.kind, item.command]),
+    [
+      ["src/barrel.ts", "caller", "npm test"],
+      ["tests/direct.test.ts", "test", "npm test"],
+    ],
+  );
+  assert(result.affected[1].chain.join(" > ").endsWith("src/util.ts"));
+  assert.match(result.reason, /^$/);
+  await call("coding", { id: 1, coding: { own: true, read: false } });
+  const denied = await call("project-search", query);
+  assert.equal(denied.partial, true);
+  assert.deepEqual(denied.affected, []);
+  assert.equal(denied.fallback, "");
+  assert.match(denied.reason, /File reading is disabled/);
+});
+
 test("nested private data and credential paths stay out of listings, edits, search and Git", async (t) => {
   const { folder, call, token, api } = await agent(t);
   const root = await realpath(join(folder, ".."));
@@ -9572,42 +9838,72 @@ test("a syntax pass after a reminder surfaces the remaining gap even with unknow
   assert.match(reminders[1], /Only static checks passed/);
 });
 
-test("a package script counts only for the configuration its command selects", async (t) => {
-  const { call, dir, folder, done } = await agent(t, {
-    toolPath: true,
-    respond: (_, turn) =>
-      turn === 1
-        ? {
-            calls: [
-              { name: "write", args: { path: "biome.json", content: "{}\n" } },
-              {
-                name: "write",
-                args: { path: ".eslintrc.json", content: "{}\n" },
-              },
-              { name: "bash", args: { command: "npm run lint" } },
-            ],
+for (const changed of [false, true]) {
+  test(
+    changed
+      ? "a package script loses credit if the manifest changes before settlement"
+      : "a package script counts only for the configuration its command selects",
+    async (t) => {
+      const { call, dir, folder, done } = await agent(t, {
+        toolPath: true,
+        async respond(_, turn) {
+          if (changed && turn === 2) {
+            await writeFile(
+              join(folder, "package.json"),
+              JSON.stringify({ scripts: { lint: "biome check ." } }),
+            );
           }
-        : { text: "Done." },
-  });
-  await mkdir(join(dir, "../tools"));
-  await writeFile(join(dir, "../tools/npm"), "#!/bin/sh\nexit 0\n", {
-    mode: 0o700,
-  });
-  await writeFile(
-    join(folder, "package.json"),
-    JSON.stringify({ scripts: { lint: "eslint -c .eslintrc.json ." } }),
+          return turn === 1
+            ? {
+                calls: [
+                  {
+                    name: "write",
+                    args: { path: "biome.json", content: "{}\n" },
+                  },
+                  {
+                    name: "write",
+                    args: { path: ".eslintrc.json", content: "{}\n" },
+                  },
+                  { name: "bash", args: { command: "npm run lint" } },
+                ],
+              }
+            : { text: "Done." };
+        },
+      });
+      await mkdir(join(dir, "../tools"));
+      await writeFile(join(dir, "../tools/npm"), "#!/bin/sh\nexit 0\n", {
+        mode: 0o700,
+      });
+      await writeFile(
+        join(folder, "package.json"),
+        JSON.stringify({ scripts: { lint: "eslint -c .eslintrc.json ." } }),
+      );
+      const { id } = await call("prompt", {
+        id: 2,
+        text: "Set up both linters",
+      });
+      const approval = await until(
+        async () => (await call("state", { id })).live.dialogs[0],
+      );
+      await call("dialog", { id, name: approval.id, flag: true });
+      const event = (await done(id)).events.find(
+        (e) => e.kind === "verification",
+      );
+      const detail = JSON.parse(event.detail);
+      if (changed) {
+        assert.deepEqual(detail.unverified.sort(), [
+          ".eslintrc.json",
+          "biome.json",
+        ]);
+        assert.deepEqual(detail.checks, []);
+        return;
+      }
+      assert.deepEqual(detail.unverified, ["biome.json"]);
+      assert.equal(detail.checks[0].command, "npm run lint");
+      assert.equal(detail.checks[0].outcome, "passed");
+    },
   );
-  const { id } = await call("prompt", { id: 2, text: "Set up both linters" });
-  const approval = await until(
-    async () => (await call("state", { id })).live.dialogs[0],
-  );
-  await call("dialog", { id, name: approval.id, flag: true });
-  const event = (await done(id)).events.find((e) => e.kind === "verification");
-  const detail = JSON.parse(event.detail);
-  assert.deepEqual(detail.unverified, ["biome.json"]);
-  assert.equal(detail.checks[0].command, "npm run lint");
-  assert.equal(detail.checks[0].outcome, "passed");
-});
+}
 
 test("verification distinguishes static success from tests across executable, declaration, mixed, and failed-test changes", async (t) => {
   let scenario;
@@ -10012,4 +10308,606 @@ test("empty test runs stay incomplete alongside passing tests, and named configs
     reminders[0].at(-1).content,
     /tsc --noEmit -p tsconfig\.build\.json/,
   );
+});
+
+test("a clarification is private to the runner and produces one attributed result", async (t) => {
+  const calls = [];
+  const { call, api, token, done, requests } = await agent(t, {
+    respond: (body, turn) => {
+      calls.push(body);
+      return turn === 1
+        ? {
+            calls: [
+              {
+                name: "clarify",
+                args: { question: "Which format?", options: ["CSV", "JSON"] },
+              },
+            ],
+          }
+        : { text: "Done." };
+    },
+  });
+  const { id } = await call("create", {
+    id: 2,
+    kind: "session",
+    name: "Migration",
+  });
+  const invite = await call("invite", { id, role: 2 });
+  const guest = await api("", {
+    op: "join",
+    name: "Reviewer",
+    token: invite.token,
+  });
+  await call("work", { subject: guest.id, flag: true });
+  await call("prompt", { id, decisions: true, text: "Migrate the records" });
+  const state = await until(async () => {
+    const current = await call("state", { id });
+    return (
+      (current.live.dialogs.length ||
+        !current.rows.find((row) => row.id === id).running) &&
+      current
+    );
+  });
+  assert.ok(state.capabilities.includes("decisions"));
+  assert.ok(calls[0].tools.some((tool) => tool.function.name === "clarify"));
+  const [dialog] = state.live.dialogs;
+  assert.equal(dialog.recipient, "Matt");
+  assert.deepEqual(dialog.options, ["CSV", "JSON"]);
+  const native = await call("state", { id, kind: "native-review" });
+  assert.deepEqual(native.live.dialogs, state.live.dialogs);
+  const other = await api(guest.token, { op: "state", id });
+  assert.equal(other.live.dialogs.length, 0);
+  assert.equal(other.rows.find((row) => row.id === id).awaitingTool, false);
+  const answer = {
+    op: "dialog",
+    id,
+    name: dialog.id,
+    token: state.live.turn,
+    kind: "answer",
+    text: "CSV",
+  };
+  await api(guest.token, answer, 409);
+  await api(token, { ...answer, kind: "", flag: true }, 400);
+  await api(token, { ...answer, text: "XML" }, 400);
+  await api(token, { ...answer, kind: "custom", text: "é".repeat(513) }, 400);
+  await api(token, { ...answer, token: "" }, 409);
+  await api(token, answer);
+  await api(token, { ...answer, text: "JSON" }, 404);
+  const final = await done(id);
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].filter((m) => m.role === "tool").length, 1);
+  assert.match(requests[1].at(-1).content, /Matt.*CSV/);
+  assert.ok(
+    !final.events.some(
+      (e) => e.text.includes("Approved") || e.text.includes("CSV"),
+    ),
+  );
+});
+
+test("a decline explanation remains private and a substitute needs fresh permission", async (t) => {
+  const { call, api, token, done, requests, folder } = await agent(t, {
+    respond: (_, turn) =>
+      turn < 3
+        ? {
+            calls: [
+              {
+                name: "write",
+                args: {
+                  path: turn === 1 ? "first.txt" : "second.txt",
+                  content: "Hi",
+                },
+              },
+            ],
+          }
+        : { text: "Stopped." },
+  });
+  const { id } = await call("create", {
+    id: 2,
+    kind: "session",
+    name: "Review",
+  });
+  await call("coding", { id, coding: { own: true, confirm: true } });
+  await call("prompt", { id, text: "Save a note" });
+  const pending = () =>
+    until(async () => {
+      const { live } = await call("state", { id });
+      if (live.dialogs.length)
+        return { op: "dialog", id, token: live.turn, name: live.dialogs[0].id };
+    });
+  const first = await pending();
+  await api(token, { ...first, kind: "answer", flag: true, text: "Yes" }, 400);
+  await api(token, { ...first, kind: "decline", text: "x".repeat(1025) }, 400);
+  const reason = "Try second.txt instead";
+  await api(token, { ...first, kind: "decline", text: reason });
+  const second = await pending();
+  assert.notEqual(first.name, second.name);
+  await api(token, { ...first, flag: true }, 404);
+  assert.match(requests[1].at(-1).content, /declined.*Matt.*Try second.txt/);
+  await api(token, { ...second, kind: "cancel" });
+  const final = await done(id);
+  assert.equal(requests.length, 3);
+  assert.ok(!final.events.some((event) => event.text.includes(reason)));
+  for (const name of ["first.txt", "second.txt"])
+    await assert.rejects(stat(join(folder, name)), { code: "ENOENT" });
+});
+
+test("legacy and inspection turns omit clarification and use chat fallback", async (t) => {
+  const bodies = [];
+  const { call, done, requests } = await agent(t, {
+    respond: (body) => {
+      bodies.push(body);
+      return {
+        calls: [
+          {
+            name: "clarify",
+            args: { question: "Which format?", options: ["CSV", "JSON"] },
+          },
+        ],
+      };
+    },
+  });
+  for (const fields of [{}, { decisions: true, purpose: "inspect" }]) {
+    const { id } = await call("prompt", {
+      id: 2,
+      text: "Check migration formats",
+      ...fields,
+    });
+    const final = await done(id);
+    assert.ok(
+      !bodies.at(-1).tools.some((tool) => tool.function.name === "clarify"),
+    );
+    assert.deepEqual(final.live.dialogs, []);
+    assert.match(final.events.at(-1).text, /Which format\?/);
+  }
+  assert.equal(requests.length, 2);
+});
+
+test("questions are capped at three and a fourth falls back to chat", async (t) => {
+  const bodies = [];
+  const { call, done, requests } = await agent(t, {
+    respond: (body, turn) => {
+      bodies.push(body);
+      return {
+        calls: [
+          {
+            name: "clarify",
+            args: {
+              question: "Format " + turn + "?",
+              options: ["CSV", "JSON"],
+            },
+          },
+        ],
+      };
+    },
+  });
+  const { id } = await call("plan", {
+    id: 2,
+    decisions: true,
+    text: "Plan the migration",
+  });
+  for (let n = 1; n <= 3; n++) {
+    const live = await until(async () => {
+      const current = (await call("state", { id })).live;
+      return current.dialogs[0]?.title === "Format " + n + "?" && current;
+    });
+    await call("dialog", {
+      id,
+      token: live.turn,
+      name: live.dialogs[0].id,
+      kind: "custom",
+      text: "é".repeat(512),
+    });
+  }
+  const final = await done(id);
+  assert.equal(requests.length, 4);
+  assert.match(final.events.at(-1).text, /Format 4\?/);
+  assert.deepEqual(
+    bodies.map((body) =>
+      body.tools.some((tool) => tool.function.name === "clarify"),
+    ),
+    [true, true, true, false],
+  );
+  assert.ok(
+    bodies.every(
+      (body) => !body.tools.some((tool) => tool.function.name === "write"),
+    ),
+  );
+});
+
+test("a retry keeps clarification tools on the last allowed request", async (t) => {
+  const bodies = [];
+  const { call, done } = await agent(t, {
+    respond(body, turn) {
+      bodies.push(body);
+      return turn === 1 ? { status: 503 } : { text: "Recovered." };
+    },
+  });
+  await call("run-limits", { id: 2, limits: { requests: 2 } });
+  const { id } = await call("prompt", {
+    id: 2,
+    decisions: true,
+    text: "Migrate",
+  });
+  const final = await done(id);
+  assert.equal(bodies.length, 2);
+  assert.ok(bodies[0].tools.some((tool) => tool.function.name === "clarify"));
+  assert.deepEqual(bodies[1], bodies[0]);
+  assert.equal(final.events.at(-1).text, "Recovered.");
+});
+
+test("Messages preserves signed thinking through the final clarification and request", async (t) => {
+  const bodies = [];
+  const { call, done, providerBase } = await agent(t, {
+    blank: true,
+    onModel({ body, res, turn }) {
+      bodies.push(body);
+      const signed = {
+        type: "thinking",
+        thinking: "",
+        signature: "question-" + turn,
+      };
+      const block =
+        turn <= 3
+          ? {
+              type: "tool_use",
+              id: "c" + turn,
+              name: "clarify",
+              input: {
+                question: "Format " + turn + "?",
+                options: ["CSV", "JSON"],
+              },
+            }
+          : { type: "text", text: "Done." };
+      stream(
+        res,
+        blockStart(0, signed),
+        blockStop(0),
+        blockStart(1, block),
+        blockStop(1),
+        ...endMessage(block.type === "tool_use" ? "tool_use" : "end_turn"),
+      );
+    },
+  });
+  await call("add-provider", {
+    kind: "anthropic-messages",
+    name: "lab",
+    folder: providerBase,
+    model: "claude-sonnet-4-6",
+    flag: true,
+    contextWindow: 16384,
+    maxTokens: 2048,
+  });
+  await call("run-limits", { id: 2, limits: { requests: 4 } });
+  const { id } = await call("prompt", {
+    id: 2,
+    text: "Migrate",
+    decisions: true,
+    thinking: "medium",
+  });
+  for (let n = 1; n <= 3; n++) {
+    const live = await until(async () => {
+      const current = (await call("state", { id })).live;
+      return current.dialogs[0]?.title === "Format " + n + "?" && current;
+    });
+    await call("dialog", {
+      id,
+      token: live.turn,
+      name: live.dialogs[0].id,
+      kind: "answer",
+      text: "CSV",
+    });
+  }
+  const final = await done(id);
+  assert.equal(final.events.at(-1).text, "Done.");
+  assert.equal(bodies.length, 4);
+  for (const [i, body] of bodies.entries()) {
+    const signed = body.messages
+      .filter((m) => m.role === "assistant")
+      .map((m) => m.content[0].signature);
+    assert.deepEqual(
+      signed,
+      ["question-1", "question-2", "question-3"].slice(0, i),
+    );
+    assert.deepEqual(body.tools, bodies[0].tools);
+  }
+});
+
+test("steering to Inspect replaces a pending clarification before checking its old settings", async (t) => {
+  const bodies = [];
+  const { call, done, api, token } = await agent(t, {
+    respond(body, turn) {
+      bodies.push(body);
+      return turn === 1
+        ? {
+            calls: [
+              {
+                name: "clarify",
+                args: { question: "Format?", options: ["CSV", "JSON"] },
+              },
+            ],
+          }
+        : { text: "Inspected." };
+    },
+  });
+  const { id } = await call("prompt", {
+    id: 2,
+    decisions: true,
+    text: "Migrate",
+  });
+  const live = await until(async () => {
+    const current = (await call("state", { id })).live;
+    return current.dialogs.length && current;
+  });
+  await call("steer", {
+    id,
+    token: live.turn,
+    purpose: "inspect",
+    text: "Look at the records",
+    requestId: "inspect-question",
+  });
+  const final = await done(id);
+  assert.equal(final.events.at(-1).text, "Inspected.");
+  assert.equal(bodies.length, 2);
+  assert.equal(bodies[1].messages.at(-1).content, "Look at the records");
+  assert.ok(
+    bodies[1].tools.every(
+      (tool) =>
+        !["clarify", "write", "edit", "bash"].includes(tool.function.name),
+    ),
+  );
+  await api(
+    token,
+    {
+      op: "dialog",
+      id,
+      token: live.turn,
+      name: live.dialogs[0].id,
+      kind: "answer",
+      text: "JSON",
+    },
+    409,
+  );
+});
+
+test("steering, Stop and restart cancel an unanswered clarification", async (t) => {
+  const { call, done, requests, stop, start, api, token } = await agent(t, {
+    respond: (body) =>
+      body.messages.at(-1).content === "Change course"
+        ? { text: "Changed." }
+        : {
+            calls: [
+              {
+                name: "clarify",
+                args: { question: "Which format?", options: ["CSV", "JSON"] },
+              },
+            ],
+          },
+  });
+  for (const op of ["steer", "abort", "restart"]) {
+    const { id } = await call("prompt", {
+      id: 2,
+      decisions: true,
+      text: "Migrate",
+    });
+    const live = await until(async () => {
+      const current = (await call("state", { id })).live;
+      return current.dialogs.length && current;
+    });
+    const answer = {
+      op: "dialog",
+      id,
+      token: live.turn,
+      name: live.dialogs[0].id,
+      kind: "answer",
+      text: "JSON",
+    };
+    if (op === "restart") {
+      await stop();
+      await start();
+    } else
+      await call(op, {
+        id,
+        token: live.turn,
+        ...(op === "steer" && { text: "Change course" }),
+      });
+    const final = await done(id);
+    assert.deepEqual(final.live.dialogs, []);
+    assert.equal(final.rows.find((row) => row.id === id).awaitingTool, false);
+    await api(token, answer, 409);
+  }
+  assert.equal(requests.length, 4);
+  assert.equal(requests[1].at(-1).content, "Change course");
+});
+
+test("each provider receives one bounded clarification result with its original call ID", async (t) => {
+  for (const kind of [
+    "openai-completions",
+    "openai-responses",
+    "anthropic-messages",
+  ]) {
+    const bodies = [];
+    const query = { question: "Which format?", options: ["CSV", "JSON"] };
+    const { call, providerBase, done, requests } = await agent(t, {
+      blank: true,
+      onModel({ body, res, turn }) {
+        bodies.push(body);
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        const send = (data) =>
+          res.write("data: " + JSON.stringify(data) + "\n\n");
+        const args = JSON.stringify(query);
+        const first = turn === 1;
+        if (kind === "openai-responses") {
+          const item = {
+            type: "function_call",
+            id: "fc_1",
+            call_id: "c1",
+            name: "clarify",
+            arguments: args,
+          };
+          if (first)
+            send({ type: "response.output_item.done", output_index: 0, item });
+          else send({ type: "response.output_text.delta", delta: "Done." });
+          send({
+            type: "response.completed",
+            response: { status: "completed", output: first ? [item] : [] },
+          });
+        } else if (kind === "anthropic-messages") {
+          send({
+            type: "message_start",
+            message: { role: "assistant", content: [] },
+          });
+          const block = first
+            ? { type: "tool_use", id: "c1", name: "clarify", input: {} }
+            : { type: "text", text: "Done." };
+          send({ type: "content_block_start", index: 0, content_block: block });
+          if (first)
+            send({
+              type: "content_block_delta",
+              index: 0,
+              delta: { type: "input_json_delta", partial_json: args },
+            });
+          send({ type: "content_block_stop", index: 0 });
+          send({
+            type: "message_delta",
+            delta: { stop_reason: first ? "tool_use" : "end_turn" },
+          });
+          send({ type: "message_stop" });
+        } else {
+          const delta = first
+            ? {
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: "c1",
+                    type: "function",
+                    function: { name: "clarify", arguments: args },
+                  },
+                ],
+              }
+            : { content: "Done." };
+          send({
+            choices: [
+              { index: 0, delta, finish_reason: first ? "tool_calls" : "stop" },
+            ],
+          });
+        }
+        res.end();
+      },
+    });
+    await call("add-provider", {
+      name: "lab",
+      kind,
+      model: "coder",
+      folder: providerBase,
+      text: "test-only",
+    });
+    const { id } = await call("prompt", {
+      id: 2,
+      decisions: true,
+      text: "Migrate",
+    });
+    const live = await until(async () => {
+      const current = (await call("state", { id })).live;
+      return current.dialogs.length && current;
+    });
+    await call("dialog", {
+      id,
+      token: live.turn,
+      name: live.dialogs[0].id,
+      kind: "answer",
+      text: "CSV",
+    });
+    const state = await done(id);
+    assert.equal(state.events.at(-1).text, "Done.");
+    assert.equal(requests.length, 2);
+    const sizes = bodies.map((body) => Buffer.byteLength(JSON.stringify(body)));
+    t.diagnostic(kind + " request bytes " + sizes.join(", "));
+    assert.ok(sizes[0] > 0 && sizes[1] > sizes[0]);
+    assert.ok(
+      bodies[0].tools.some(
+        (tool) => (tool.function ?? tool).name === "clarify",
+      ),
+    );
+    const last = requests[1].at(-1);
+    const result = kind === "anthropic-messages" ? last.content[0] : last;
+    assert.equal(
+      result.call_id ?? result.tool_use_id ?? result.tool_call_id,
+      "c1",
+    );
+    assert.match(result.output ?? result.content, /Matt.*CSV/);
+    assert.equal(JSON.stringify(requests[1]).split("answered:").length, 2);
+  }
+});
+
+test("a clarification continuation obeys the live request limit", async (t) => {
+  const { call, requests, done } = await agent(t, {
+    respond: () => ({
+      calls: [
+        {
+          name: "clarify",
+          args: { question: "Which format?", options: ["CSV", "JSON"] },
+        },
+      ],
+    }),
+  });
+  const { id } = await call("prompt", {
+    id: 2,
+    decisions: true,
+    text: "Migrate",
+  });
+  await until(async () => (await call("state", { id })).live.dialogs.length);
+  await call("run-limits", { id, limits: { requests: 1 } });
+  const final = await done(id);
+  assert.equal(requests.length, 1);
+  assert.equal(final.usage.turn.requests, 1);
+  assert.match(final.usage.run.reason, /1-request limit/);
+  assert.deepEqual(final.live.dialogs, []);
+});
+
+test("each decline reason belongs only to its call in a mixed tool batch", async (t) => {
+  const { call, done, folder, requests } = await agent(t, {
+    respond: (_, turn) =>
+      turn === 1
+        ? {
+            calls: [
+              { name: "write", args: { path: "first.txt", content: "One" } },
+              { name: "read", args: { path: "input.txt" } },
+              { name: "write", args: { path: "last.txt", content: "Two" } },
+            ],
+          }
+        : { text: "Done." },
+  });
+  await writeFile(join(folder, "input.txt"), "Original data");
+  await call("coding", { id: 2, coding: { own: true, confirm: true } });
+  const { id } = await call("prompt", { id: 2, text: "Create two files" });
+  for (const reason of ["Keep the first", "Keep the last"]) {
+    const live = await until(async () => {
+      const current = (await call("state", { id })).live;
+      return current.dialogs[0] && current;
+    });
+    await call("dialog", {
+      id,
+      token: live.turn,
+      name: live.dialogs[0].id,
+      kind: "decline",
+      text: reason,
+    });
+  }
+  const state = await done(id);
+  assert.equal(requests.length, 2);
+  const results = requests[1].filter((m) => m.role === "tool");
+  assert.deepEqual(
+    results.map((m) => m.tool_call_id),
+    ["call_1_0", "call_1_1", "call_1_2"],
+  );
+  assert.match(results[0].content, /Matt.*Keep the first/);
+  assert.match(results[1].content, /Original data/);
+  assert.match(results[2].content, /Matt.*Keep the last/);
+  assert.doesNotMatch(results[1].content, /declined|Keep the/);
+  assert.ok(
+    state.events.some(
+      (e) => e.kind === "tool" && e.text.includes("Original data"),
+    ),
+  );
+  assert.ok(!state.events.some((e) => e.text.includes("Keep the")));
 });

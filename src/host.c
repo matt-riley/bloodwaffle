@@ -33,6 +33,14 @@ static int path_arg(char *path, const char *src, size_t n) {
     return 0;
 }
 
+int32_t bw_root_identity(const char *src, size_t n, char *out, size_t len) {
+    char path[PATH_MAX];
+    struct stat s;
+    if (path_arg(path, src, n) || lstat(path, &s) || !S_ISDIR(s.st_mode)) return -1;
+    int size = snprintf(out, len, "%llu:%llu", (unsigned long long)s.st_dev, (unsigned long long)s.st_ino);
+    return size > 0 && (size_t)size < len ? size : -1;
+}
+
 int32_t bw_real(const char *src, size_t n, char *out, size_t len) {
     char path[PATH_MAX], full[PATH_MAX];
     if (path_arg(path, src, n) || !realpath(path, full) || strlen(full) > len) return -1;
