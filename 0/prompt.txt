@@ -1,0 +1,204 @@
+[113] tool exec call: await eval(load('wd'))('transactions',`head -148 mac/Swift/Services/ProjectFileWatcher.swift; sed -n '139,161p;188,227p' tests/FileWatching.swift; head -60 tests/native.mjs; rg -n 'func wait\\(|checkDisk\\(' tests/*.swift | head -32; cat ${load("macskills")}/swiftui-patterns/references/components-index.md | head -40; sed -n '1,40p' ${load("macskills")}/swiftui-patterns/references/split-inspectors.md`)
+
+[114] tool exec result: Script completed
+Wall time 0.2 seconds
+Output:
+
+import CoreServices
+import Darwin
+import Foundation
+
+// An event is only a hint. File data and write permissions always come
+// through the authenticated, folder-bound server endpoint.
+enum ProjectFileWatcher {
+    private struct Identity: Equatable, Sendable {
+        let device: dev_t
+        let inode: ino_t
+        let changed: timespec
+
+        init?(_ path: String) {
+            var info = stat()
+            guard lstat(path, &info) == 0 else { return nil }
+            device = info.st_dev
+            inode = info.st_ino
+            changed = info.st_ctimespec
+        }
+
+        static func == (a: Self, b: Self) -> Bool {
+            a.device == b.device && a.inode == b.inode &&
+            a.changed.tv_sec == b.changed.tv_sec && a.changed.tv_nsec == b.changed.tv_nsec
+        }
+    }
+
+    static func observe(folder: String, path: String, initial: Bool = true,
+                        onChange: @escaping @MainActor () async -> Void) async {
+        guard !folder.isEmpty, folder.hasPrefix("/"), path.isEmpty ||
+                EditorLocation(path: path, range: NSRange()).isProjectPath else { return }
+        let root = URL(fileURLWithPath: folder, isDirectory: true)
+        let file = path.isEmpty ? root : root.appendingPathComponent(path)
+        let target = file.path
+        let parent = file.deletingLastPathComponent().path
+        let (events, sender) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        var sources: [DispatchSourceFileSystemObject] = []
+        var retry: Task<Void, Never>?
+
+        func attach(_ name: String, ifChanged previous: Identity? = nil, parent: Bool = false) -> Bool {
+            let directory = parent ? Identity(name) : nil
+            let fd = open(name, O_EVTONLY | O_CLOEXEC | O_NOFOLLOW)
+            guard fd >= 0 else { retu<truncated omitted_approx_tokens="2663" />g between `WindowGroup`, `Window`, `DocumentGroup`, or window-opening APIs.
+- Settings: `references/settings.md` — Use for dedicated settings scenes, preference storage, and settings entry points.
+- Commands and menus: `references/commands-menus.md` — Use for menu items, keyboard shortcuts, focused actions, and command routing.
+- Split views and inspectors: `references/split-inspectors.md` — Use for sidebar-detail apps, inspectors, and selection-driven desktop layouts.
+- Menu bar extras: `references/menu-bar-extra.md` — Use when the app belongs primarily in the menu bar.
+
+## Adding entries
+
+- Add a new reference file when a macOS-specific pattern comes up repeatedly.
+- Keep each reference short, actionable, and explicit about when SwiftUI is enough versus when AppKit interop is warranted.
+# Split Views and Inspectors
+
+## Intent
+
+Use this when the app benefits from a stable sidebar-detail layout, optional supplementary content, or an inspector panel.
+
+## Core patterns
+
+- Prefer explicit selection state over push-only navigation.
+- Start with `NavigationSplitView` when the layout matches the system mental model.
+- Use a manual split only when you need unusual sizing or an always-visible custom column.
+- Use `inspector(isPresented:)` for lightweight detail controls that complement the main content.
+
+## Example: sidebar + detail
+
+```swift
+struct LibraryRootView: View {
+  @State private var selection: Item.ID?
+  @State private var showInspector = false
+
+  var body: some View {
+    NavigationSplitView {
+      SidebarList(selection: $selection)
+    } detail: {
+      DetailView(selection: selection)
+        .inspector(isPresented: $showInspector) {
+          InspectorView(selection: selection)
+        }
+    }
+  }
+}
+```
+
+## Example: native sidebar row
+
+Prefer a native source-list row shape:
+
+```swift
+List(selection: $selection) {
+  ForEach(items) { item in
+
+[115] tool exec call: await eval(load('wd'))('transactions',`rg -n '^(ok|error|fail|FAILED|npm)|is not in' ../alltxn.log ../checksfiles.log | tail -20; sed -n '1,205p' mac/Swift/Models/ThreeWayMerge.swift; sed -n '82,221p' mac/Swift/Views/MergeReview.swift; rg 'func .*erge|ThreeWayMerge' tests/*.swift | head -22`);await eval(load('jobs'))(52626265324)
+
+[116] tool exec result: Script completed
+Wall time 0.9 seconds
+Output:
+
+../alltxn.log:17:ok listed=0 picked=80 executed=80 passed=80 failed=0 skipped=0 refused=0
+import Foundation
+
+// Line ranges on both sides are expressed in the same, unmodified base.
+// Lines keep their terminators. Compare UTF-8 bytes even for canonically
+// equivalent Unicode, and never put conflict markers in the user's buffer.
+struct ThreeWayMerge: Sendable {
+    enum Choice: String, CaseIterable, Sendable {
+        case mine = "Use Mine", disk = "Use Disk", both = "Keep Both", base = "Use Original"
+    }
+
+    struct Change: Identifiable, Sendable {
+        let id: Int
+        let line: Int
+        let original, mine, disk: String
+        // UTF-16 ranges in the three complete source views.
+        let originalRange, mineRange, diskRange: NSRange
+        let automatic: Choice?
+        fileprivate let preceding: String
+
+        func resolved(_ choice: Choice) -> String {
+            switch choice {
+            case .base: original
+            case .mine: mine
+            case .disk: disk
+            case .both:
+                mine + (mine.isEmpty || disk.isEmpty || mine.utf8.last == 10 ? "" : "\n") + disk
+            }
+        }
+    }
+
+    let changes: [Change]
+    private let tail: String
+
+    func unresolved(_ choices: [Int: Choice]) -> [Int] {
+        changes.compactMap { $0.automatic == nil && choices[$0.id] == nil ? $0.id : nil }
+    }
+
+    // Change numbers and on-disk positions can shift when an agent writes
+    // again. Only carry a choice over for the same three inputs at the same
+    // original location. Swift String equality would hide Unicode changes.
+    func retained(_ choices: [Int: Choice], from old: ThreeWayMerge) -> [Int: Choice] {
+        guard !choices.isEmpty else { return [:] }
+        var selected: [NSRange: (Change, Choice)] = [:]
+      <truncated omitted_approx_tokens="3693" />ual(next.mine.utf8) {
+tests/FileWatching.swift:    static func verifyMergeRules() {
+tests/FileWatching.swift:        func merged(_ original: String, _ local: String, _ disk: String, _ expected: String?) {
+tests/FileWatching.swift:            let plan = ThreeWayMerge(base: original, mine: local, disk: disk)
+tests/FileWatching.swift:            for (choice, input) in [(ThreeWayMerge.Choice.base, original), (.mine, local), (.disk, disk)] {
+tests/FileWatching.swift:        let crossing = ThreeWayMerge(base: "a\nb\n", mine: "X", disk: "A\nb\nC\n")
+tests/FileWatching.swift:        let both = ThreeWayMerge(base: "base\r\n", mine: "local\r\n", disk: "external\r\n")
+tests/FileWatching.swift:        let plan = ThreeWayMerge(base: "1\n2\n3", mine: "L\n2\nX", disk: "R\n2\nY")
+tests/FileWatching.swift:        let before = ThreeWayMerge(base: original, mine: local, disk: "head\n---\nR\n2\né")
+tests/FileWatching.swift:        let after = ThreeWayMerge(base: original, mine: local, disk: "new\n---\nR\n2\ne\u{301}")
+tests/FileWatching.swift:        let clean = ThreeWayMerge(base: review.original, mine: review.mine, disk: review.disk.text)
+tests/FileWatching.swift:        let conflict = ThreeWayMerge(base: next.original, mine: next.mine, disk: next.disk.text)
+tests/FileWatching.swift:        let entire = ThreeWayMerge(base: last.original, mine: last.mine, disk: last.disk.text)
+tests/FileWatching.swift:        let diskChoices = Dictionary(uniqueKeysWithValues: entire.changes.map { ($0.id, ThreeWayMerge.Choice.disk) })
+tests/NativeIntegration.swift:        let merge = ThreeWayMerge(base: agentReview.original, mine: agentReview.mine, disk: agentReview.disk.text)
+
+[52626265324,7,[["Verify the Apple silicon Mac archive","in_progress",[],162856177784],["Verify the Intel Mac archive","failure",["Test the release binary with local model streams"],162856177802]]]
+
+[117] tool exec call: // @exec: {"yield_time_ms": 1}
+await Promise.all([eval(load("new"))("macreviews","fix/mac-merge-reviews"),eval(load('new'))('approval','fix/pending-approvals','776f490')]);await eval(load('rerun'))(162856177802)
+
+>>> TRANSCRIPT DELTA END
+
+Reviewed Codex session id: 01a2c3d8-ca5f-7b63-a929-2f4c4f6457ae
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following next action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "git worktree add --no-track -b fix/mac-merge-reviews /private/tmp/bw66.PVOkSk/macreviews origin/main"
+  ],
+  "cwd": "/Users/mattriley/Documents/projects/personal/bloodwaffle",
+  "environment_id": "local",
+  "justification": "May I create an isolated local Git worktree for fix/mac-merge-reviews? The sandbox protects shared Git metadata.",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
