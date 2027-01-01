@@ -10493,6 +10493,161 @@ test("questions are capped at three and a fourth falls back to chat", async (t) 
   );
 });
 
+test("a retry keeps clarification tools on the last allowed request", async (t) => {
+  const bodies = [];
+  const { call, done } = await agent(t, {
+    respond(body, turn) {
+      bodies.push(body);
+      return turn === 1 ? { status: 503 } : { text: "Recovered." };
+    },
+  });
+  await call("run-limits", { id: 2, limits: { requests: 2 } });
+  const { id } = await call("prompt", {
+    id: 2,
+    decisions: true,
+    text: "Migrate",
+  });
+  const final = await done(id);
+  assert.equal(bodies.length, 2);
+  assert.ok(bodies[0].tools.some((tool) => tool.function.name === "clarify"));
+  assert.deepEqual(bodies[1], bodies[0]);
+  assert.equal(final.events.at(-1).text, "Recovered.");
+});
+
+test("Messages preserves signed thinking through the final clarification and request", async (t) => {
+  const bodies = [];
+  const { call, done, providerBase } = await agent(t, {
+    blank: true,
+    onModel({ body, res, turn }) {
+      bodies.push(body);
+      const signed = {
+        type: "thinking",
+        thinking: "",
+        signature: "question-" + turn,
+      };
+      const block =
+        turn <= 3
+          ? {
+              type: "tool_use",
+              id: "c" + turn,
+              name: "clarify",
+              input: {
+                question: "Format " + turn + "?",
+                options: ["CSV", "JSON"],
+              },
+            }
+          : { type: "text", text: "Done." };
+      stream(
+        res,
+        blockStart(0, signed),
+        blockStop(0),
+        blockStart(1, block),
+        blockStop(1),
+        ...endMessage(block.type === "tool_use" ? "tool_use" : "end_turn"),
+      );
+    },
+  });
+  await call("add-provider", {
+    kind: "anthropic-messages",
+    name: "lab",
+    folder: providerBase,
+    model: "claude-sonnet-4-6",
+    flag: true,
+    contextWindow: 16384,
+    maxTokens: 2048,
+  });
+  await call("run-limits", { id: 2, limits: { requests: 4 } });
+  const { id } = await call("prompt", {
+    id: 2,
+    text: "Migrate",
+    decisions: true,
+    thinking: "medium",
+  });
+  for (let n = 1; n <= 3; n++) {
+    const live = await until(async () => {
+      const current = (await call("state", { id })).live;
+      return current.dialogs[0]?.title === "Format " + n + "?" && current;
+    });
+    await call("dialog", {
+      id,
+      token: live.turn,
+      name: live.dialogs[0].id,
+      kind: "answer",
+      text: "CSV",
+    });
+  }
+  const final = await done(id);
+  assert.equal(final.events.at(-1).text, "Done.");
+  assert.equal(bodies.length, 4);
+  for (const [i, body] of bodies.entries()) {
+    const signed = body.messages
+      .filter((m) => m.role === "assistant")
+      .map((m) => m.content[0].signature);
+    assert.deepEqual(
+      signed,
+      ["question-1", "question-2", "question-3"].slice(0, i),
+    );
+    assert.deepEqual(body.tools, bodies[0].tools);
+  }
+});
+
+test("steering to Inspect replaces a pending clarification before checking its old settings", async (t) => {
+  const bodies = [];
+  const { call, done, api, token } = await agent(t, {
+    respond(body, turn) {
+      bodies.push(body);
+      return turn === 1
+        ? {
+            calls: [
+              {
+                name: "clarify",
+                args: { question: "Format?", options: ["CSV", "JSON"] },
+              },
+            ],
+          }
+        : { text: "Inspected." };
+    },
+  });
+  const { id } = await call("prompt", {
+    id: 2,
+    decisions: true,
+    text: "Migrate",
+  });
+  const live = await until(async () => {
+    const current = (await call("state", { id })).live;
+    return current.dialogs.length && current;
+  });
+  await call("steer", {
+    id,
+    token: live.turn,
+    purpose: "inspect",
+    text: "Look at the records",
+    requestId: "inspect-question",
+  });
+  const final = await done(id);
+  assert.equal(final.events.at(-1).text, "Inspected.");
+  assert.equal(bodies.length, 2);
+  assert.equal(bodies[1].messages.at(-1).content, "Look at the records");
+  assert.ok(
+    bodies[1].tools.every(
+      (tool) =>
+        !["clarify", "write", "edit", "bash"].includes(tool.function.name),
+    ),
+  );
+  await api(
+    token,
+    {
+      op: "dialog",
+      id,
+      token: live.turn,
+      name: live.dialogs[0].id,
+      kind: "answer",
+      text: "JSON",
+    },
+    409,
+  );
+});
+
 test("steering, Stop and restart cancel an unanswered clarification", async (t) => {
   const { call, done, requests, stop, start, api, token } = await agent(t, {
     respond: (body) =>

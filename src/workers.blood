@@ -114,6 +114,7 @@ struct Job {
     clipped: bool = false
     withheld: bool = false
     decisions: bool = false
+    offeredClarification: bool = false
     questions: u64 = 0
     decisionInputs: Vec<DecisionInput> = []
     humanInput: str = ""
@@ -388,10 +389,14 @@ fn awaiting_tool(job: Job, uptime: u64) -> bool {
         && job.steer.is_empty() && uptime < job.waitingSince + APPROVAL_TTL
 }
 
-fn can_clarify(job: Job, opts: Settings) -> bool {
+fn supports_clarification(job: Job, opts: Settings) -> bool {
     let c = opts.coding
-    job.decisions && job.purpose != .Inspect && job.questions < 3 && !job.turn.is_empty() &&
+    job.decisions && job.purpose != .Inspect && !job.turn.is_empty() &&
         (c.read || c.write || c.edit || c.bash)
+}
+
+fn can_clarify(job: Job, opts: Settings) -> bool {
+    supports_clarification(job, opts) && job.questions < 3
 }
 
 fn decision_context(db: Site, job: Job, opts: Settings, actor: u64) -> str {
@@ -688,8 +693,6 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Setti
     }
     if job.children.is_empty() {
         if !job.steer.is_empty() {
-            job.decisionInputs.clear()
-            job.humanInput = ""
             record_tool(mut db, i, mut job, "Skipped before execution because a person steered the agent.", true, now)
             return true
         }
@@ -975,7 +978,14 @@ fn mark_unsent(mut place: Place, sending: Vec<QueuedInput>) {
 // Always remove the temporary request inputs from the saved conversation.
 fn dispatch_model(mut place: Place, mut job: Job, move opts: Settings, cfg: Config, role: u64, retrying: bool) -> i32
     needs { Native, HostControl, std.sys.Fs } fails { Problem } {
-    opts.clarify = can_clarify(job, opts) && job.round + job.jevAttempts + 1 < job.limits.requests
+    // Retries compare the original payload. Messages signatures also bind the
+    // tool list through a tool continuation. Still enforce live authority and
+    // check the question cap again when handling a call.
+    let continuation = job.model.api == "anthropic-messages" && !job.tools.is_empty()
+    if !retrying && !continuation {
+        job.offeredClarification = can_clarify(job, opts) && job.round + job.jevAttempts + 1 < job.limits.requests
+    }
+    opts.clarify = job.offeredClarification && supports_clarification(job, opts)
     if opts.trusted { add_instructions(mut opts, cfg.dir)? }
     if !job.recovery.is_empty() { opts.instructions.push("\n${job.recovery}") }
     if !job.drift.is_empty() && opts.coding.read { opts.instructions.push("\n${job.drift}") }
@@ -1063,7 +1073,12 @@ fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> 
     }
     if job.connection != 0 { return receive_model(mut db, i, mut job, cfg, now) }
     let opts = effective_settings(db, job.id, cfg.folder, job.purpose)
-    if !decision_valid(db, job, opts, now) {
+    if !job.steer.is_empty() {
+        // A validated steer supersedes the pending decision and may narrow its settings.
+        job.decisionInputs.clear()
+        job.humanInput = ""
+        job.skippedQuestion = false
+    } else if !decision_valid(db, job, opts, now) {
         job.error = "The decision is no longer available. Review access and project settings."
         return true
     }
@@ -1076,8 +1091,6 @@ fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> 
     }
     if limit_reached(mut job, db.places[i].usage) { return true }
     if !job.steer.is_empty() {
-        job.decisionInputs.clear()
-        job.humanInput = ""
         job.sending = std.mem.take(mut job.steer)
         job.diagnosis = Diagnosis {}
     } else if job.round > 0 && job.tools.is_empty() && job.reminder.is_empty() && !job.follow.is_empty() {

@@ -103,5 +103,13 @@ extension NativeIntegration {
         precondition(ToolDecisionReview(store.detail!)?.question == "Which format?")
         await store.respond(in: session.id, to: question, allow: true, text: "JSON")
         try await eventually("answer submitted") { store.detail?.events.last?.text == "Format selected" }
+        store.draft?.text = "Choose format"
+        await store.send()
+        try await eventually("second clarification") { store.detail?.pendingDecision?.method == "select" }
+        let next = store.detail!.pendingDecision!
+        await store.respond(in: session.id, to: next, allow: false, text: "unsent draft", custom: true)
+        try await eventually("skip discards the draft and returns to chat") {
+            store.detail?.pendingDecision == nil && store.detail?.events.last?.text == "Which format?"
+        }
     }
 }
