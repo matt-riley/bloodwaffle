@@ -1,0 +1,181 @@
+[53] tool exec call: await eval(load("patch"))(String.raw`*** Begin Patch
+*** Update File: web/style.css
+@@
+-@media (min-width: 761px) and (hover: hover) {
++@media (min-width: 761px) and (hover: hover) and (pointer: fine) {
+@@
+ .branch:is(:hover, :focus-within, .selected) .more {
+   opacity: 1;
+ }
++@media (hover: none), (any-pointer: coarse) {
++  .branch .more {
++    opacity: 1;
++  }
++}
+*** Update File: web/index.html
+@@
+                   id="prompt"
++                  role="combobox"
++                  aria-expanded="false"
+                   aria-label="Message"
+*** Update File: web/app.js
+@@
+-function toast(message) {
+-  const el = modal.open ? $("#modalError") : $("#toast");
++function toast(message, error = false) {
++  let el = $("#toast");
++  if (modal.open) {
++    $(error ? "#modalStatus" : "#modalError").hidden = true;
++    el = $(error ? "#modalError" : "#modalStatus");
++  } else el.setAttribute("role", error ? "alert" : "status");
+@@
+-  if (error.name !== "AbortError") toast(error.message || String(error));
++  if (error.name !== "AbortError") toast(error.message || String(error), true);
+@@
+-    '<p id="modalError" role="alert" class="error" hidden></p></form>';
++    '<p id="modalStatus" role="status" hidden></p>' +
++    '<p id="modalError" role="alert" class="error" hidden></p></form>';
+@@
+ prompt.addEventListener("input", sizePrompt);
++function syncRail() {
++  const visible = small.matches
++    ? app.classList.contains("open")
++    : !app.classList.contains("collapsed");
++  for (const toggle of app.querySelectorAll('[data-act="rail"]')) {
++    toggle.setAttribute("aria-controls", "rail");
++    toggle.setAttribute("aria-expanded", String(visible));
++  }
++}
+ function setDrawer(open) {
+   app.classList.toggle("open", open);
++  syncRail();
+@@
+       sharing +
+       tools,
+   )<truncated omitted_approx_tokens="12" />"],[data-act="terminal"]')) {
++    toggle.setAttribute("aria-controls", "panel");
++    toggle.setAttribute("aria-expanded", String(toggle.classList.contains("on")));
++  }
+@@
+-    if (state.rows.some((r) => r.parent === p.id))
++    if (state.children.has(p.id))
+@@
+   const picker = form.querySelector("#groupSelect");
+@@
+     const target = data.rows.find((row) => row.id === subject);
++    if (!target) return;
+@@
+       const pages = [r];
+       function display(index) {
+         const r = pages[index];
++        let inHunk = index > 0 && pages[index - 1].inHunk;
+         const lines = r.patch.split("\n").map((line) => {
++          if (line.startsWith("@@")) inHunk = true;
+           const style = line.startsWith("@@")
+             ? "hunk"
+-            : line.startsWith("+")
++            : inHunk && line.startsWith("+")
+               ? "added"
+-              : line.startsWith("-")
++              : inHunk && line.startsWith("-")
+                 ? "removed"
+                 : "";
+           return '<span class="' + style + '">' + esc(line) + "</span>";
+         });
++        r.inHunk = inHunk;
+@@
+         app.classList.toggle("collapsed");
++        syncRail();
+@@
+-    case "copy-event":
+-      await copy(state.events.find((e) => e.id === id).text);
++    case "copy-event": {
++      const event = state.events.find((e) => e.id === id);
++      if (!event) return toast("This message is no longer available.");
++      await copy(event.text);
+       break;
++    }
+@@
+   $("#mentions").hidden = true;
+   $("#mentions").replaceChildren();
++  prompt.setAttribute("aria-expanded", "false");
+@@
+-              '" role="option">' +
++              '" role="option" tabindex="-1">' +
+@@
+         box.hidden = false;
++        prompt.setAttribute("aria-expanded", "true");
+         highlight(0);
+*** End Patch`)
+
+[54] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+{}
+
+[55] tool exec call: text(await tools.write_stdin({session_id:3928,chars:"",yield_time_ms:1000,max_output_tokens:700}));await eval(load("run"))(`head -43 /private/tmp/bw66.PVOkSk/web-probe/111trim2-chromium.log; rg -n 'modalError|\\[data-act=.rail.|modalStatus' web/app.js web/style.css; sed -n '4271,4288p' web/app.js`)
+
+[56] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+{"chunk_id":"c6c0ac","wall_time_seconds":0.000005291,"exit_code":0,"original_token_count":277,"output":"/private/tmp/bw66.PVOkSk/web-probe/111trim2-chromium.log\n  }\n\ntest at tests/browser.mjs:3390:1\n✖ a superseded item menu cannot act on a newly archived row (8597.43575ms)\n  locator.waitFor: Timeout 6500ms exceeded.\n  Call log:\n  \u001b[2m  - waiting for getByText('This item has changed. Reopen its options.') to be visible\u001b[22m\n  \n      at TestContext.<anonymous> (/private/tmp/bw66.PVOkSk/web-ui/tests/browser.mjs:3397:70) {\n    name: 'TimeoutError',\n    log: [ \"  - waiting for getByText('This item has changed. Reopen its options.') to be visible\" ]\n  }\n/private/tmp/bw66.PVOkSk/web-probe/111trim2-webkit.log\n  }\n\ntest at tests/browser.mjs:3390:1\n✖ a superseded item menu cannot act on a newly archived row (8835.949417ms)\n  locator.waitFor: Timeout 6500ms exceeded.\n  Call log:\n  \u001b[2m  - waiting for getByText('This item has changed. Reopen its options.') to be visible\u001b[22m\n  \n      at TestContext.<anonymous> (/private/tmp/bw66.PVOkSk/web-ui/tests/browser.mjs:3397:70) {\n    name: 'TimeoutError',\n    log: [ \"  - waiting for getByText('This item has changed. Reopen its options.') to be visible\" ]\n  }\n"}
+✖ a trimmed event cannot copy a missing or newer message (10468.042041ms)
+✖ a superseded item menu cannot act on a newly archived row (8597.43575ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 0
+ℹ fail 2
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 19511.2235
+
+✖ failing tests:
+
+test at tests/browser.mjs:3353:1
+✖ a trimmed event cannot copy a missing or newer message (10468.042041ms)
+  locator.waitFor: Timeout 6500ms exceeded.
+  Call log:
+  [2m  - waiting for getByText('This message is no long<truncated omitted_approx_tokens="1" />    at TestContext.<anonymous> (/private/tmp/bw66.PVOkSk/web-ui/tests/browser.mjs:3383:64) {
+    name: 'TimeoutError',
+    log: [ "  - waiting for getByText('This message is no longer available.') to be visible" ]
+  }
+
+test at tests/browser.mjs:3390:1
+✖ a superseded item menu cannot act on a newly archived row (8597.43575ms)
+  locator.waitFor: Timeout 6500ms exceeded.
+  Call log:
+  [2m  - waiting for getByText('This item has changed. Reopen its options.') to be visible[22m
+  
+      at TestContext.<anonymous> (/private/tmp/bw66.PVOkSk/web-ui/tests/browser.mjs:3397:70) {
+    name: 'TimeoutError',
+    log: [ "  - waiting for getByText('This item has changed. Reopen its options.') to be visible" ]
+  }
+web/app.js:311:    $(error ? "#modalStatus" : "#modalError").hidden = true;
+web/app.js:312:    el = $(error ? "#modalError" : "#modalStatus");
+web/app.js:339:    '<p id="modalStatus" role="status" hidden></p>' +
+web/app.js:340:    '<p id="modalError" role="alert" class="error" hidden></p></form>';
+web/app.js:1093:  for (const toggle of app.querySelectorAll('[data-act="rail"]')) {
+web/app.js:2450:      $("#modalError").scrollIntoView({ block: "nearest" });
+web/app.js:4725:      $("#modalError").hidden = true;
+web/app.js:4759:    $("#modalError").hidden = true;
+        esc(text) +
+        '</pre><div class="line">' +
+        button("close", "Cancel", "", "", "outline") +
+        submit(accept) +
+        "</div>",
+      () => {
+        resolve(true);
+        modal.close();
+      },
+    );
+    modal.addEventListener("close", () => resolve(false), { once: true });
+  });
+}
+async function widgetSend(p, text, alive) {
+  if (navigation || modal.open) return false;
+  const chat = row(p.parent);
+  if (!chat || chat.kind !== "session" || chat.role < 2 || !chat.active)
+    throw new Error("This widget needs a writable session.");
