@@ -402,8 +402,9 @@ test("tool previews preserve multiline commands, literal writes, separate edits 
   await click(page, "Send");
   const review = page.getByRole("dialog");
   const block = (name) => review.getByRole("region", { name, exact: true });
-  const decline = async () => {
+  const decline = async (reason = "") => {
     assert.ok(await btn(review, "Allow once").isVisible());
+    if (reason) await review.getByLabel("Reason for declining").fill(reason);
     await click(review, "Decline");
     await review.waitFor({ state: "hidden" });
   };
@@ -456,11 +457,20 @@ test("tool previews preserve multiline commands, literal writes, separate edits 
   assert.match(await block("File contents").textContent(), /visible: yes/);
   assert.doesNotMatch(await review.innerText(), /fixture-(first|last)/);
   assert.ok(!(await review.innerText()).includes("synthetic-value-only"));
-  await decline();
+  const reason = "Keep the existing configuration.";
+  await decline(reason);
   await page.getByText("Reviews complete", { exact: true }).waitFor();
   assert.equal(decisions.length, 4);
   assert.equal(new Set(decisions.map((d) => d.name)).size, 4);
-  assert.ok(decisions.every((d) => d.token && !d.flag && d.kind === "cancel"));
+  for (const d of decisions) {
+    assert.ok(d.token);
+    assert.equal(d.kind, "decline");
+    assert.equal(Object.hasOwn(d, "flag"), false);
+  }
+  assert.deepEqual(
+    decisions.map((d) => d.text),
+    ["", "", "", reason],
+  );
 });
 
 test("tool previews with malformed, withheld or unknown data support only decline", async (t) => {
@@ -494,6 +504,9 @@ test("tool previews with malformed, withheld or unknown data support only declin
     const response = await route.fetch();
     if (response.status() !== 200) return route.fulfill({ response });
     const json = await response.json();
+    // Older servers omit typed decisions. An unreadable preview still allows
+    // the legacy refusal and never emits an affirmative decision.
+    json.capabilities = json.capabilities?.filter((c) => c !== "decisions");
     for (const d of json.live.dialogs)
       d.message = samples[Number(JSON.parse(d.message).content)];
     await route.fulfill({ response, json });
@@ -509,7 +522,10 @@ test("tool previews with malformed, withheld or unknown data support only declin
     await review.locator("form").evaluate((form) => form.requestSubmit());
     const decision = apiResponse(page, "dialog");
     await click(review, "Decline");
-    assert.equal((await decision).request().postDataJSON().flag, false);
+    const body = (await decision).request().postDataJSON();
+    assert.equal(body.kind, "cancel");
+    assert.equal(body.flag, false);
+    assert.equal(body.text, "");
     await review.waitFor({ state: "hidden" });
   }
   await page.getByText("Declined all", { exact: true }).waitFor();
