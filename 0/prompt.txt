@@ -1,0 +1,300 @@
+[45] tool send_message call: {"target":"/root","message":"REDACTED"}
+
+[46] assistant: The original server returned the synthetic value when a page began on the continuation line. The focused tests now pass. I’m checking that the fix also handles JSON inside a folded value while keeping separate diagnostic records readable.
+
+[47] tool exec call: await eval(load('bash'))("git diff -- tests/server.test.mjs; sed -n '109,291p' src/credentials.blood; head -25 src/retries.blood",{max_output_tokens:3950});text([load("patch"),load("runbuild")]);await Promise.all([7459,84354].map(id=>eval(load('poll'))(id,{max_output_tokens:120})))
+
+[48] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+diff --git i/tests/server.test.mjs w/tests/server.test.mjs
+index 591aff8..1ee2231 100644
+--- i/tests/server.test.mjs
++++ w/tests/server.test.mjs
+@@ -3235,6 +3235,8 @@ test("auth source stays readable, paging withholds multiline values and only vis
+     "    first-line",
+     "  " + withheld,
+     "Cookie: session=" + withheld + "; other=one",
++    "Authorization: Bearer",
++    "  " + withheld,
+     "visible-title",
+   ].join("\n");
+   const edit = (oldText, newText) => ({
+@@ -3248,6 +3250,7 @@ test("auth source stays readable, paging withholds multiline values and only vis
+             calls: [
+               { name: "read", args: { path } },
+               { name: "read", args: { path, offset: 4, limit: 1 } },
++              { name: "read", args: { path, offset: 7, limit: 1 } },
+               edit("[redacted]", "guess"),
+               edit("visible-title", "[redacted]"),
+               edit("visible-title", "new-title"),
+@@ -3267,12 +3270,13 @@ test("auth source stays readable, paging withholds multiline values and only vis
+   await call("dialog", { id, name: review.id, flag: false });
+   const state = await done(id);
+   const tools = state.events.filter((e) => e.kind.startsWith("tool"));
+-  assert.equal(tools.length, 6);
++  assert.equal(tools.length, 7);
+   assert(tools[0].text.includes(source));
+   assert.equal(tools[1].text, "[redacted]");
+-  assert.match(tools[2].text, /placeholder/);
+-  assert.equal(tools[2].text, tools[3].text);
+-  assert.equal(tools[4].kind, "tool");
++  assert.equal(tools[2].text, "[redacted]");
++  assert.match(tools[3].text, /placeholder/);
++  assert.equal(tools[3].text, tools[4].text);
++  assert.equal(tools[5].kind, "tool");
+   assert.equal(
+     await readFile(join(folder, path), "utf8"),
+     original.replace("vi<truncated omitted_approx_tokens="2806" />the body of a failed HTTP response as a model stream.
+// Keep just the provider's explanation, not a copy of the request or headers.
+fn http_detail(bytes: Vec<u8>) -> str {
+    let .Ok(raw) = try std.text.from_utf8(bytes) else { return "" }
+    let .Ok(doc) = try std.json.Doc.parse(raw) else { return "" }
+    let node = doc.root()
+    if node.get("error") is .Some(error) {
+        let message = field(error, "message")
+        if !message.is_empty() { return message }
+        if error.as_str() is .Some(text) { return text.clone() }
+    }
+    let message = field(node, "message")
+    if message.is_empty() { field(node, "detail") } else { message }
+}
+
+
+["async input=>text(await tools.apply_patch('*** Begin Patch\\n'+input.trim().replace(/\\*\\*\\* (Update|Add|Delete) File: /g,(_,s)=>'*** '+s+' File: '+load('dir')+'/')+'\\n*** End Patch'))","async(cmd,params={})=>eval(load(\"bash\"))(\"export PATH=\"+load(\"node24\")+\":\"+load(\"bin\")+\":$PATH; \"+cmd,{yield_time_ms:500,max_output_tokens:600,...params})"]
+[0,"✖ auth source stays readable, paging withholds multiline values and only visible edits apply (905.755708ms)\nℹ fail 1\n✖ failing tests:\n✖ auth source stays readable, paging withholds multiline values and only visible edits apply (905.755708ms)\n  + actual - expected\n    actual: '  synthetic-block-value',\n    expected: '[redacted]',\n"]
+[0,"✔ auth source stays readable, paging withholds multiline values and only visible edits apply (1104.710459ms)\n✔ credential aliases, control file writes and tool output cannot leak recognized secrets to the conversation (1141.288791ms)\n✔ authentication headers stay private from live output through provider diagnostics (1787.288375ms)\nℹ tests 3\nℹ suites 0\nℹ pass 3\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 4082.839292\n"]
+
+[49] tool exec call: await eval(load('bash'))("sed -n '5046,5079p' tests/server.test.mjs; sed -n '36,98p' src/credentials.blood; cat package.json | head -80");text(load('reviewIssue68').body);await eval(load('runbuild'))(`node -e 'const yaml=require("yaml"); for(const s of ["Authorization: Bearer\\n  {\\"example\\":\\"fixture-only\\"}\\n  one-more\\nnext: safe","Authorization: Digest username=\\"fixture-alpha\\", signature=\\"fixture-beta\\"\\n   {\\"proxy-Authorization\\":\\"Token fixture-gamma fixture-delta\\",\\"note\\":\\"visible\\"}\\nnext: safe"]) console.log(yaml.parse(s))'`)
+
+[50] tool exec result: Script completed
+Wall time 0.3 seconds
+Output:
+
+      assert.match(state.events.at(-1).text, reason);
+      assert.equal(requests.length, 1);
+    },
+  );
+}
+
+const httpFailure = (res, status, message, headers = {}) => {
+  res.writeHead(status, { "Content-Type": "application/json", ...headers });
+  res.end(JSON.stringify({ error: { message } }, null, 2));
+};
+
+test("authentication headers stay private from live output through provider diagnostics", async (t) => {
+  const headers = [
+    "begin sample",
+    'Authorization: Digest username="fixture-alpha", signature="fixture-beta"',
+    '  {"proxy-Authorization":"Token fixture-gamma fixture-delta","note":"visible"}',
+    "Authorization: |2-",
+    "    fixture-indented",
+    "  fixture-continuation",
+    "Cookie: >",
+    "  fixture-cookie",
+    "headers:",
+    "  Authorization: Bearer",
+    "    fixture-folded",
+    '  - Proxy-Authorization: "Bearer',
+    '      fixture-quoted"',
+    "    next: visible sibling",
+    "end sample",
+  ].join("\n");
+  const checkPrivate = (value) => {
+    assert(
+      !JSON.stringify(value).includes("fixture-"),
+      "unexpected credential value",
+    );
+    }
+    at
+}
+
+fn private_key_end(text: str, at: u64) -> u64 {
+    if !text[at..].starts_with("-----BEGIN ") { return at }
+    for kind in ["PRIVATE KEY", "RSA PRIVATE KEY", "EC PRIVATE KEY", "DSA PRIVATE KEY",
+        "OPENSSH PRIVATE KEY", "ENCRYPTED PRIVATE KEY", "PGP PRIVATE KEY BLOCK"] {
+        if !text[at+11..].starts_with("$kind-----") { continue }
+        let close = "-----END $kind-----"
+        let .Ok(pos) = try text.find_from(close, at + 11) else { return text.len() }
+        return pos + close.len()
+    }
+    at
+}
+
+// Credentials belong to the authority of one URL. A later JSON property,
+// package scope, path, fragment or query is never part of that authori<truncated omitted_approx_tokens="693" />er. Preserve adjacent safe text and line boundaries. Cover plain, structured, quoted and diagnostic input. Use exclusively synthetic examples.
+
+**Boundary and regression risk** — Keep existing refusal and redaction rules. Do not log raw values or publish real examples. Handle source false positives separately.
+
+**Dependencies** — Independent. Can start in parallel with the other workstreams.
+
+## Acceptance and verification
+
+- [ ] Every supported output path withholds the full sensitive value across a representative range of header formats and casing.
+- [ ] Previews remain useful for safe surrounding content and invalid input fails closed.
+- [ ] Add table tests and a local provider fixture. Check saved events, model history, live progress, approval text and returned diagnostics for absence of every synthetic canary.
+
+## Source at 5d204d7
+
+- [src/credentials.blood:142-205](https://github.com/matt-riley/bloodwaffle/blob/5d204d73e00189eae75249f25e06cd8226cccf36/src/credentials.blood#L142-L205)
+- [src/credentials.blood:250-263](https://github.com/matt-riley/bloodwaffle/blob/5d204d73e00189eae75249f25e06cd8226cccf36/src/credentials.blood#L250-L263)
+- [src/workers.blood:331-337](https://github.com/matt-riley/bloodwaffle/blob/5d204d73e00189eae75249f25e06cd8226cccf36/src/workers.blood#L331-L337)
+- [src/views.blood:157-181](https://github.com/matt-riley/bloodwaffle/blob/5d204d73e00189eae75249f25e06cd8226cccf36/src/views.blood#L157-L181)
+- [src/retries.blood:45-52](https://github.com/matt-riley/bloodwaffle/blob/5d204d73e00189eae75249f25e06cd8226cccf36/src/retries.blood#L45-L52)
+{
+  Authorization: 'Bearer {"example":"fixture-only"} one-more',
+  next: 'safe'
+}
+{
+  Authorization: 'Digest username="fixture-alpha", signature="fixture-beta" {"proxy-Authorization":"Token fixture-gamma fixture-delta","note":"visible"}',
+  next: 'safe'
+}
+
+[51] tool exec call: await eval(load('bash'))("rg -n 'Digest|Basic|Bearer|Cookie|[vV]isible' src/credentials.blood |tail -52;sed -n '5112,5188p' tests/server.test.mjs")
+
+[52] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+385:        "Cookie: session=$value; extra=1", "Set-Cookie: id=$value; Path=/; HttpOnly",
+386:        "Authorization: Digest username=\"name\", response=\"$value\"",
+393:    assert safe_result("Cookie: a=one; b=two\nok") == "Cookie: [redacted]\nok"
+400:    for key in ["token", "clientSecret", "Authorization", "proxy-Authorization", "X-Api-Key", "Cookie", "Set-Cookie"] {
+415:    let list = "- token: |2\n      fixture-one\n    fixture-two\n  title: visible"
+416:    assert safe_result(list) == "- token: [redacted]\n  title: visible"
+423:        "  Authorization: Bearer\n    fixture-only",
+424:        "  Authorization: \"Bearer\r\n    fixture-only\"",
+425:        "  - Proxy-Authorization: 'Digest\n      fixture-first\n      fixture-last'",
+427:        "  Cookie: name=first\n    fixture-only",
+428:        "  Set-Cookie: id=first;\n    fixture-only",
+438:    assert safe_result("Authorization: \"sample\"\n  visible") == "Authorization: \"[redacted]\"\n  visible"
+439:    assert safe_result("curl -H 'Authorization: Basic sample'\n  --verbose") == "curl -H 'Authorization: Basic [redacted]'\n  --verbose"
+451:    let body = r#"{"Authorization":"Bearer fixture-only","password":REDACTED"#
+464:        "pRoXy-aUtHoRiZaTiOn\t: Digest username=\"fixture-alpha\", response=\"fixture-beta\"",
+467:        "Authorization: Basic fixture-alpha&fixture-beta",
+481:    let json = r#"{"Authorization":"Digest username=\"fixture-left\", sig=\"fixture-right\"","note":"safe"}"#
+488:        "X-Auth-Token: Token fixture-left fixture-right", "Authorization: Bearer", "authorization: Basic"] {
+496:    for raw in [q(json), r#"{"Authorization":"Digest username="fixture-left", sig="fixture-right""}"#,
+497:        r#"curl -H "authorization: Digest user<truncated omitted_approx_tokens="254" />(progress, /begin sample.*\[redacted\].*visible/s);
+      return true;
+    });
+  } finally {
+    await writeFile(join(folder, "proceed"), "");
+  }
+  const preview = await pending();
+  assert.match(JSON.parse(preview.message).content, /\[redacted\]\nsafe tail/);
+  await call("dialog", { id, name: preview.id, flag: false });
+  const state = await done(id);
+  checkPrivate(state);
+  checkPrivate(requests);
+  checkPrivate(await readFile(join(dir, "site.json"), "utf8"));
+  assert.equal(requests.length, 5);
+  for (const n of [1, 2]) {
+    assert.match(
+      requests[n].at(-1).content,
+      /begin sample.*\[redacted\].*visible.*next: visible sibling.*end sample/s,
+    );
+  }
+  assert.match(requests[4].at(-1).content, /blocked/i);
+  assert.match(
+    state.events.at(-1).text,
+    /401.*Unknown account.*\[redacted\].*Contact support/s,
+  );
+});
+
+test("provider errors include redacted detail and never retry a permanent HTTP rejection", async (t) => {
+  const { call, done, requests, dir, providerBase } = await agent(t, {
+    onModel({ res, turn }) {
+      const message =
+        "Unknown model. local-only sk-abcdefghijklmnopqrs token=private-fixture.";
+      if (turn === 3)
+        return stream(res, {
+          type: "response.failed",
+          response: { status: "failed", error: { message } },
+        });
+      httpFailure(res, turn === 1 ? 400 : 401, message);
+    },
+  });
+  for (const code of [400, 401]) {
+    const { id } = await call("prompt", { id: 2, text: "Check provider" });
+    const state = await done(id);
+    const error = state.events.at(-1).text;
+    assert.match(error, new RegExp("HTTP " + code + ".*Unknown model"));
+    assert.match(error, /\[redacted\]/);
+    assert.doesNotMatch(
+      JSON.stringify(state),
+      /local-only|abcdefghijklmnopqrs|private-fixture/,
+    );
+
+[53] tool send_message call: {"target":"/root","message":"REDACTED"}
+
+[54] tool exec call: await eval(load('patch'))(String.raw`*** Update File: src/credentials.blood
+@@
+         "  Cookie: name=first\n    fixture-only",
+         "  Set-Cookie: id=first;\n    fixture-only",
++        "  Authorization: Bearer\n    {\"example\":\"fixture-only\"}\n    fixture-last",
++        "  Authorization: Digest username=\"fixture-alpha\", signature=\"fixture-beta\"\n    {\"proxy-Authorization\":\"Token fixture-gamma fixture-delta\",\"note\":\"fixture-only\"}",
+@@
+     assert safe_result("Authorization: \"sample\"\n  visible") == "Authorization: \"[redacted]\"\n  visible"
++    assert safe_result("Authorization: \"Bearer\n  fixture-only\" # visible\nnext: safe") == "Authorization: \"[redacted]\" # visible\nnext: safe"
+     assert safe_result("curl -H 'Authorization: Basic sample'\n  --verbose") == "curl -H 'Authorization: Basic [redacted]'\n  --verbose"
+ }
++
++test "a diagnostic preserves siblings of its first indented header" {
++    let text = "  Authorization: Bearer\n    fixture-only\n  next: safe"
++    assert provider_detail(text, "") == "Authorization: [redacted]\n  next: safe"
++}
+*** Update File: tests/server.test.mjs
+@@
+     'Authorization: Digest username="fixture-alpha", signature="fixture-beta"',
++    '  {"example":"fixture-in-scalar"}',
++    "  fixture-last",
++    "additional headers:",
+     '  {"proxy-Authorization":"Token fixture-gamma fixture-delta","note":"visible"}',
+@@
+     "  Authorization: Bearer",
+     "    fixture-folded",
++    "requests:",
+     '  - Proxy-Authorization: "Bearer',
+@@
+-          "Unknown account\nProxy-Authorization: Custom fixture-iota fixture-kappa\nAuthorization: |+\n  fixture-error\nAuthorization: Bearer\n  fixture-folded-error\nContact support",
++          "  Proxy-Authorization: Custom fixture-iota fixture-kappa\n  Unknown account\n  Authorization: |+\n    fixture-error\n  Authorization: Bearer\n    fixture-folded-error\n  Contact support",`)
+await eval(load('run68'))("blood test >build/diag-red.log 2>&1; tail -10 build/diag-red.log")
+await eval(load('run68'))(`BW_BINARY="$PWD/bloodwaffle" node --test --test-name-pattern='authentication headers stay private' tests/server.test.mjs >build/provider-2red.log 2>&1; head -14 build/provider-2red.log`)
+
+>>> TRANSCRIPT END
+
+Reviewed Codex session id: 01a2c3dc-d637-7f70-ad86-66f100a3efc7
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "export PATH=/Users/mattriley/.local/share/mise/installs/node/24.21.0/bin:/Users/mattriley/.local/share/mise/installs/github-anomalyco-blood/0.0.23:$PATH; set -o pipefail; blood test >build/diag-red.log 2>&1; tail -10 build/diag-red.log"
+  ],
+  "cwd": "/private/tmp/bw66.PVOkSk/auth-check",
+  "environment_id": "local",
+  "justification": "Can I verify the folded header fix using synthetic canaries, disposable local workspaces and loopback fixtures?",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
