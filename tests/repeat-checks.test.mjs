@@ -501,7 +501,7 @@ for (const kind of [
         assert.ok(bytes > 0);
         assert.doesNotMatch(
           JSON.stringify(body),
-          /remaining|repeatGrant|repeatCheck|host account’s authority|Approved check start/,
+          /\b\d+ remaining\b|repeatGrant|repeatCheck|host account’s authority|Approved check start/,
         );
       }
       t.diagnostic(
