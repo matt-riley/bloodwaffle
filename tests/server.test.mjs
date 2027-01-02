@@ -2052,7 +2052,9 @@ test("project trust loads only that folder's instructions, skills and parameteri
   const { id } = await call("prompt", { id: 2, text: "/review plan @check" });
   await done(id);
   assert(!JSON.stringify(requests.at(-1)).includes("Prefer local fixtures"));
-  assert(JSON.stringify(requests.at(-1)).includes("/review plan @check"));
+  // An untrusted folder gets the built-in, with its arguments left alone.
+  assert(requests.at(-1).at(-1).content.endsWith(":\nplan @check"));
+  assert(!JSON.stringify(requests.at(-1)).includes("Review plan. Notes"));
   const enable = {
     op: "defaults",
     id: 2,
@@ -2081,7 +2083,10 @@ test("project trust loads only that folder's instructions, skills and parameteri
   assert(messages[1].content.includes("Review plan. Notes plan @check."));
   assert(messages[1].content.includes("Run the regression suite."));
   const options = await call("suggestions", { id: trusted });
-  assert.deepEqual(options.map((s) => s.name).sort(), ["check", "review"]);
+  assert.deepEqual(
+    options.filter((s) => s.source === "project").map((s) => s.name),
+    ["review", "check"],
+  );
   assert(!JSON.stringify(options).includes("Run the regression suite."));
   await api(guest, { op: "suggestions", id: trusted }, 403);
 });
@@ -2168,7 +2173,13 @@ test("skill descriptions are metadata, manual invocations are explicit and attac
   );
   await call("defaults", { id: 2, folder, flag: true });
   const offered = await call("suggestions", { id: 2 });
-  assert.deepEqual(offered.map((s) => s.name).sort(), ["manual", "safe"]);
+  assert.deepEqual(
+    offered
+      .filter((s) => s.source === "project")
+      .map((s) => s.name)
+      .sort(),
+    ["manual", "safe"],
+  );
   assert.equal(
     offered.find((s) => s.name === "safe").description,
     "First Second",
@@ -8344,13 +8355,13 @@ test("queued inputs expand trusted templates at delivery and keep the exact deli
   });
   await mkdir(join(folder, ".bloodwaffle/prompts"), { recursive: true });
   await mkdir(join(folder, ".agents/skills/check"), { recursive: true });
-  const template = join(folder, ".bloodwaffle/prompts/review.md");
+  const template = join(folder, ".bloodwaffle/prompts/survey.md");
   await writeFile(template, "Review $1.");
   await writeFile(
     join(folder, ".agents/skills/check/SKILL.md"),
     "---\nname: check\ndescription: Check files\n---\nRun the checks.",
   );
-  const text = "/review plan @check";
+  const text = "/survey plan @check";
   await call("defaults", { id: 2, folder, flag: true });
   const { id } = await call("prompt", { id: 2, text });
   try {
@@ -8370,7 +8381,7 @@ test("queued inputs expand trusted templates at delivery and keep the exact deli
     for (const event of state.events.filter((e) =>
       ["prompt", "steer", "follow_up"].includes(e.kind),
     ))
-      assert.match(event.detail, /Expanded \/review, @check/);
+      assert.match(event.detail, /Expanded \/survey, @check/);
     assert.equal(requests[1].at(-1).content, requests[0].at(-1).content);
     const delivered = requests[2]
       .filter((m) => m.role === "user")

@@ -113,7 +113,55 @@ export function sourceBlock(pre, name) {
   pre.before(numbers);
 }
 
-export function markdown(html, source = "") {
+// A review reports each defect as a list item or paragraph that opens with a
+// bold severity and a code reference. Both come from a model, so accept only
+// these words and a plain project path. Anything else stays ordinary prose.
+const severities = new Set(["High", "Medium", "Low"]);
+export function evidencePlace(text) {
+  const match = /^([^:]{1,512}):([1-9]\d{0,6})(?:-[1-9]\d{0,6})?$/.exec(text);
+  if (!match) return null;
+  const [, path, line] = match;
+  if (
+    /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\\]/u.test(path) ||
+    path.trim() !== path ||
+    path.split("/").some((part) => !part || part === "." || part === "..")
+  )
+    return null;
+  return { path, line: Number(line) };
+}
+function markFindings(root, linked) {
+  for (const strong of root.querySelectorAll("li > strong, p > strong")) {
+    const code = strong.nextElementSibling;
+    let between = strong.nextSibling,
+      before = strong.previousSibling;
+    while (before && !before.textContent.trim())
+      before = before.previousSibling;
+    if (between !== code && !between?.textContent.trim())
+      between = between?.nextSibling;
+    if (
+      before ||
+      between !== code ||
+      code?.tagName !== "CODE" ||
+      !severities.has(strong.textContent) ||
+      !evidencePlace(code.textContent)
+    )
+      continue;
+    const label = document.createElement("span");
+    label.className = "severity " + strong.textContent.toLowerCase();
+    label.textContent = strong.textContent;
+    strong.replaceWith(label);
+    if (!linked) continue;
+    const link = document.createElement("button");
+    link.type = "button";
+    link.className = "evidence";
+    link.dataset.act = "evidence";
+    link.dataset.id = link.textContent = code.textContent;
+    link.title = "Open " + code.textContent + " in Files";
+    code.replaceWith(link);
+  }
+}
+
+export function markdown(html, source = "", { evidence } = {}) {
   // Blood's md escapes raw HTML. Limit the fragment to presentation tags too.
   const t = document.createElement("template");
   t.innerHTML = html;
@@ -161,6 +209,7 @@ export function markdown(html, source = "") {
       el.rel = "noopener noreferrer";
     }
   }
+  if (evidence !== undefined) markFindings(t.content, evidence);
   const crlf = source.includes("\r\n") && !/(^|[^\r])\n/.test(source);
   for (const pre of t.content.querySelectorAll("pre"))
     codeBlock(pre, fences.get(pre) || "Plain text", crlf);

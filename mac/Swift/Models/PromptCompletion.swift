@@ -110,15 +110,21 @@ package struct PromptSuggestion: Decodable, Equatable {
     // Servers before the description budget omit both fields.
     package var source: String?
     package var capped: Bool?
+    // Servers before built-in workflows omit both fields.
+    package var mode: String?
+    package var command: String?
+
+    package var builtin: Bool { source == "builtin" }
 
     package var detail: String {
         if document != nil { return description }
-        let origin = source == nil || source == "project" ? "Project" : source!
+        let origin = builtin ? "Built-in" : source == nil || source == "project" ? "Project" : source!
         return description.isEmpty ? origin : origin + " · " + description
     }
 
-    fileprivate func matches(_ other: PromptSuggestion) -> Bool {
-        name == other.name && kind == other.kind && path == other.path && version == other.version
+    package func matches(_ other: PromptSuggestion) -> Bool {
+        name == other.name && kind == other.kind && path == other.path && version == other.version &&
+            command == other.command
     }
 }
 
@@ -244,6 +250,7 @@ package final class PromptSuggestions {
         }
         let insertion = query.marker + item.name + " "
         store.draft?.text = (query.source as NSString).replacingCharacters(in: query.range, with: insertion)
+        if item.kind == "template", let state = store.detail { store.draft?.choose(item, in: state) }
         return query.range.location + insertion.utf16.count
     }
     package init() {}

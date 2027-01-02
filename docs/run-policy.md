@@ -59,6 +59,20 @@ A prompt with `review: "changes"` runs as **Inspect** and adds one read-only too
 - **Consumption.** Work runs in the two shared scan workers. Before recording a result, the server checks access, settings, project identity, repository metadata, the selected file and every working ignore file that applies, including absent ones. A page is at most 50 KiB, the size the transcript keeps in full, or the owner's output limit if that is lower.
 - **Evidence.** Results are untrusted data. They never count as a file read, so they can't permit or refresh a replacement. They are stored only as masked tool results in the session and follow the same [audience](#ownership-and-boundaries) rules.
 
+### Built-in workflows
+
+`/review`, `/debug`, `/test` and `/init` are fixed prompts in [`workflows.blood`](../src/workflows.blood). They work without project trust. Their text joins a person's message at delivery and never the system prompt.
+
+- **Identity.** [`resolve_command`](../src/workflows.blood) reads the first word of the raw text. A trusted project template owns its plain name. `/builtin:<name>` always means the built-in, because a project name can't contain a colon. `/plan` and `/inspect` stay reserved.
+- **Mode.** Built-in Review always runs as **Inspect**, even if the client sends `purpose: "code"`. It adds `review_changes` only with `review: "changes"`. The other three keep the selected purpose. A project command never changes it, whatever its name.
+- **Authority.** The prompts grant no tool. Schema, dispatch, approval and the instruction-file gate are unchanged.
+- **Stale choices.** A client can return the listed `command` identity, which covers source, name and content. Admission refuses a mismatch and saves nothing. Retries compare it through the receipt.
+- **Queued input.** The job remembers what each queued command meant. Immediately before delivery the server resolves it again with current trust. Typed text is withheld if its name now belongs to another source or was replaced. A listed choice is withheld after any change. Withheld input becomes `unsent` with a notice, and the turn continues with what remains. Typed text whose command is gone is delivered as written.
+- **Arguments.** They follow the built-in text literally. Placeholders and quoted commands in them have no effect.
+- **Shared requests.** An approved request is delivered as reviewed, without expansion. A request that starts with `/builtin:review` still runs as **Inspect**.
+
+The system prompt for **Code** includes one fixed completion check of 298 bytes. It asks the agent to compare the requested outcomes with the changes, callers, tests, documentation and open findings. **Inspect**, **Plan** and **Chat-only** omit it. It schedules nothing.
+
 ## 3. Single decision table (precedence and transitions)
 
 Each tick executes at most one bounded transition. Higher-priority rows always preempt lower-priority rows. This table is the single source of truth for transition precedence, limits, and stop reasons; sections 4–7 reference rows here as `§3 #<priority>`.

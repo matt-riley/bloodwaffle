@@ -6,6 +6,8 @@ struct MarkdownText: View {
     let source: String
     var streaming = false
     var document = false
+    // Agent replies can hold review findings. Other Markdown never does.
+    var evidence: ((ReviewFinding.Evidence) -> Void)?
     @ScaledMetric(relativeTo: .body) private var documentSize: CGFloat = 16
     private typealias Paragraph = NativeMarkdown.Paragraph
 
@@ -35,7 +37,31 @@ struct MarkdownText: View {
         } else { text.readingProse() }
     }
 
+    // The severity is a word as well as a color. The reference is a button,
+    // never a URL, so it can only reach the handler that checks the file.
+    private func finding(_ value: ReviewFinding, open: @escaping (ReviewFinding.Evidence) -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(value.severity.rawValue).bold().foregroundStyle(
+                    value.severity == .high ? Reading.danger : value.severity == .medium ? Reading.attention : Reading.secondary)
+                Button { open(value.evidence) } label: {
+                    Text(verbatim: value.evidence.text).font(Font.body.monospaced().scaled(by: textSize.scale))
+                        .underline().multilineTextAlignment(.leading)
+                }
+                .buttonStyle(.plain).foregroundStyle(Reading.link)
+                .help("Open this line").accessibilityHint("Opens this line in the editor")
+                .fixtureTarget("evidence")
+            }
+            if !value.detail.characters.isEmpty { prose(Text(inline(value.detail))) }
+        }
+    }
+
     private func paragraph(_ value: Paragraph) -> some View {
+        let report = evidence == nil ? nil : ReviewFinding(value)
+        return paragraph(value, report: report)
+    }
+
+    private func paragraph(_ value: Paragraph, report: ReviewFinding?) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             if let marker = value.marker { Text(verbatim: marker).monospacedDigit() }
             if let checked = value.checked {
@@ -50,6 +76,8 @@ struct MarkdownText: View {
                     .font((level == 1 ? Font.title2.bold() : level == 2 ? .title3.bold() : .headline)
                         .scaled(by: textSize.scale))
                     .accessibilityAddTraits(.isHeader)
+            } else if let report, let evidence {
+                finding(report, open: evidence)
             } else {
                 prose(Text(inline(value.text)))
             }
@@ -65,7 +93,7 @@ struct MarkdownText: View {
             }
         }
         .padding(.leading, CGFloat(min(value.depth, 20)) * 18)
-        .accessibilityElement(children: value.code ? .contain : .combine)
+        .accessibilityElement(children: value.code || report != nil ? .contain : .combine)
     }
 
     private func inline(_ text: AttributedString) -> AttributedString {

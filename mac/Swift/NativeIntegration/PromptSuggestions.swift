@@ -79,7 +79,7 @@ extension NativeIntegration {
         }
         let count = try await api.perform(Command(op: "count-suggestions")).id - start
         guard count == 1 else { throw ClientError.rejected("Unrelated conversations caused \(count) suggestion requests.") }
-        precondition(menu.items.map(\.name) == ["review"])
+        precondition(menu.items.map(\.name) == ["review", "builtin:review"])
         let template = prompts.appendingPathComponent("review.md")
         let original = try String(contentsOf: template, encoding: .utf8)
         try (original + " changed").write(to: template, atomically: true, encoding: .utf8)
@@ -112,7 +112,7 @@ extension NativeIntegration {
         _ = try await menu.choose(0, store: store)
         precondition(store.draft?.attachments.count == 1)
         await show("/rev")
-        precondition(menu.items.map(\.name) == ["review"])
+        precondition(menu.items.map(\.name) == ["review", "builtin:review"])
         _ = try await menu.choose(0, store: store)
         precondition(store.draft?.text == "/review ")
         await show("a /rev")
@@ -132,7 +132,7 @@ extension NativeIntegration {
         store.draft?.text = "/rev"
         let trusted = PromptQuery(store, cursor: NSRange(location: 4, length: 0))
         await menu.update(trusted, store: store)
-        precondition(menu.items.map(\.name) == ["review"])
+        precondition(menu.items.map(\.name) == ["review", "builtin:review"])
         _ = try await api.perform(Command(op: "defaults", id: made.id, flag: false, folder: path.path))
         store.refresh()
         try await eventually("revoked trust") { trusted?.current(store) == false }
@@ -143,7 +143,7 @@ extension NativeIntegration {
         precondition(store.draft?.text == "/rev")
         store.refresh()
         await show("/rev")
-        precondition(menu.items.isEmpty)
+        precondition(menu.items.map(\.name) == ["review"] && menu.items[0].builtin)
         await show("@check")
         precondition(!menu.items.contains { $0.kind == "skill" })
         await show("/unavailable")

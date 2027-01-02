@@ -2,7 +2,7 @@ import { activity, activityMarks, replyAnnouncement } from "./activity.js";
 import { setupPanes, terminalDock, terminalColors } from "./panes.js";
 import { workspaceSearch } from "./search.js";
 import { toolRecord, reconcileTranscript, turnReview } from "./transcript.js";
-import { markdown, draftPreview } from "./prose.js";
+import { markdown, draftPreview, evidencePlace } from "./prose.js";
 import { fileTree, gitStatus, patchReview } from "./review.js";
 import { setupReader, liveClock } from "./reading.js";
 import { planSources } from "./plan.js";
@@ -309,6 +309,7 @@ let model = "",
   overrides = {},
   promptReview = null,
   restored = null,
+  picked = null,
   mode = "prompt",
   modeTurn = "",
   modalSubmit,
@@ -664,7 +665,10 @@ function saveTabDrafts() {
   const texts = new Map();
   // Persist only text, audience and review flags. Files, document IDs,
   // project paths and turn tokens stay in memory.
-  function remember(id, { text, mode, modeTurn, restored, attachments }) {
+  function remember(
+    id,
+    { text, mode, modeTurn, restored, attachments, picked },
+  ) {
     if (!text || !(row(id)?.role >= 2)) return;
     texts.set(id, [
       text,
@@ -676,6 +680,7 @@ function saveTabDrafts() {
           pendingFiles.get(attachments)?.size
         ),
         turn: !!(restored?.turn || modeTurn || queuedMode(mode)),
+        ...(picked && { picked }),
       },
     ]);
   }
@@ -688,6 +693,7 @@ function saveTabDrafts() {
       modeTurn,
       restored,
       attachments,
+      picked,
     });
   }
   try {
@@ -736,6 +742,8 @@ function loadTabDrafts() {
             files: !!flags?.files,
             turn: !!flags?.turn || queuedMode(mode),
           },
+          picked:
+            typeof flags?.picked?.command === "string" ? flags.picked : null,
         });
     // Recovered text has no current policy review. Require deliberate opt-in.
     for (const id of drafts.keys()) jevOptOut.add(id);
@@ -746,6 +754,8 @@ function loadTabDrafts() {
 }
 prompt.addEventListener("input", () => {
   if (!prompt.value) restored = null;
+  // Typing another name drops the choice, so the text means what it says.
+  if (picked && !chosenCommand()) picked = null;
   if (promptMode()) {
     if (!prompt.value) modeTurn = "";
     else if (item()?.running) modeTurn ||= state.live.turn;
@@ -796,7 +806,7 @@ function signOut(message = "", remove = true) {
   readFailure = "";
   overrides = {};
   promptReview = null;
-  restored = null;
+  restored = picked = null;
   modeTurn = "";
   widgetDraft = null;
   clearSuggestions();
@@ -1098,6 +1108,7 @@ function purgeRevoked(next) {
       draft.modeTurn = "";
       draft.overrides = {};
       draft.promptReview = null;
+      draft.picked = null;
     }
   }
   for (const [id, { body }] of pendingSends) {
@@ -1136,6 +1147,7 @@ function purgeRevoked(next) {
     overrides = {};
     promptReview = null;
   }
+  if (revoked || machine) picked = null;
   if (revoked) {
     prompt.value = "";
     restored = null;
@@ -1354,6 +1366,7 @@ async function refresh(force = false, route = null) {
             overrides,
             promptReview,
             restored,
+            picked,
           });
         else drafts.delete(selected);
       }
@@ -1449,6 +1462,7 @@ async function refresh(force = false, route = null) {
       overrides = drafts.get(selected)?.overrides || {};
       promptReview = drafts.get(selected)?.promptReview || null;
       restored = drafts.get(selected)?.restored || null;
+      picked = drafts.get(selected)?.picked || null;
       mode = drafts.get(selected)?.mode || (worker(p) ? "prompt" : "message");
       modeTurn = drafts.get(selected)?.modeTurn || "";
     }
@@ -2393,7 +2407,10 @@ const supportsReview = () =>
 const planningDraft = () => /^\/plan(?:\s|$)/.test(prompt.value.trim());
 const inspectTextMode = (m = mode) =>
   promptMode(m) || requestMode(m) || queuedMode(m);
-const inspectCommand = (text) => /^\/inspect(?:\s|$)/.test(text.trim());
+const inspectCommand = (text) =>
+  /^\/(?:inspect|builtin:review)(?:\s|$)/.test(text.trim()) ||
+  // The server keeps built-in Review read-only in every mode.
+  (!!chosenCommand(text) && !!picked.inspect);
 const inspectDraft = (m = mode, text = prompt.value) =>
   m === "inspect" ||
   m === "review" ||
@@ -3134,7 +3151,9 @@ function eventHTML(e, p) {
         '">Collapse prompt</button>'
       : "") +
     (e.kind === "assistant"
-      ? '<div class="prose">' + markdown(e.detail, e.text) + "</div>"
+      ? '<div class="prose">' +
+        markdown(e.detail, e.text, { evidence: worker(p) }) +
+        "</div>"
       : '<div class="body"' +
         (canFold ? ' id="prompt-' + e.id + '"' : "") +
         ">" +
@@ -4129,9 +4148,15 @@ function newSend(p, text) {
         files: attachments,
         purpose,
         review: mode === "review" ? "changes" : undefined,
+        command: chosenCommand(text),
       })
     : queuedMode(op)
-      ? turnRequest(op, { ...message, turn: token, purpose })
+      ? turnRequest(op, {
+          ...message,
+          turn: token,
+          purpose,
+          command: chosenCommand(text),
+        })
       : {
           op,
           ...message,
@@ -4265,7 +4290,7 @@ async function send(original = null) {
     drafts.delete(selected);
     if (prompt.value.trim() === text) {
       prompt.value = "";
-      restored = null;
+      restored = picked = null;
     }
     attachmentStatus("");
     if (sentPrompt) attachments = [];
@@ -6165,6 +6190,30 @@ function workspaceCommands() {
   );
   return commands;
 }
+// Workflows and project templates draft a prompt, so they need an idle agent.
+const canDraftCommand = () =>
+  worker(item()) &&
+  !item().running &&
+  !$("#composer").hidden &&
+  !!state.models.length &&
+  !!state.folder;
+function draftCommand(pick) {
+  if (!canDraftCommand())
+    return toast("This command is unavailable here. Reopen search.", true);
+  if (prompt.value || attachments.length)
+    return toast("Send or clear the current draft before choosing a command.");
+  const token = "/" + pick.name;
+  if (!promptMode()) mode = "prompt";
+  chooseCommand(pick, token);
+  modeTurn = "";
+  prompt.value = token + " ";
+  saveTabDrafts();
+  clearSuggestions();
+  sizePrompt();
+  renderComposer(item());
+  prompt.focus();
+  prompt.setSelectionRange(prompt.value.length, prompt.value.length);
+}
 function shortcutReference() {
   const groups = [];
   function group(title, rows) {
@@ -6318,11 +6367,19 @@ function search() {
       snippet: hit.snippet?.replace(/^#{1,6}\s+/, ""),
     };
   }
-  workspaceSearch({
+  let drafts = [];
+  const listed = async () =>
+    (await api("suggestions", { id: place })).filter(
+      (c) => c.kind === "template",
+    );
+  const reload = workspaceSearch({
     modal,
     dialog,
     icon,
-    commands: workspaceCommands,
+    commands: () => [
+      ...workspaceCommands(),
+      ...(canDraftCommand() ? drafts : []),
+    ],
     describe,
     recent: () =>
       state.rows
@@ -6341,10 +6398,12 @@ function search() {
         navigation ||
         selected !== place ||
         start !== instance ||
-        (result.key
-          ? !workspaceCommands().some((c) => c.key === result.key) ||
-            folder !== state.folder
-          : !row(result.id))
+        (result.pick
+          ? folder !== state.folder
+          : result.key
+            ? !workspaceCommands().some((c) => c.key === result.key) ||
+              folder !== state.folder
+            : !row(result.id))
       ) {
         toast("This result changed. Reopen search.", true);
         return;
@@ -6352,6 +6411,21 @@ function search() {
       if (result.key === helpCommand.key) return keyboardHelp();
       modal.close();
       setDrawer(false);
+      if (result.pick)
+        return run(async () => {
+          // Project files can change without a workspace revision.
+          const now = await listed();
+          if (navigation || selected !== place || start !== instance) return;
+          if (
+            !now.some(
+              (c) =>
+                c.name === result.pick.name &&
+                c.command === result.pick.command,
+            )
+          )
+            return toast("This command changed. Reopen search.", true);
+          draftCommand(result.pick);
+        });
       if (!result.key)
         return run(() => act("hit", result.id + "-" + result.event));
       if (["show-plan", "changes", "browse"].includes(result.key)) {
@@ -6364,6 +6438,20 @@ function search() {
       run(() => act(result.key, String(place)));
     },
   });
+  if (!canDraftCommand()) return;
+  // Without this list the remaining commands still work.
+  listed().then(
+    (rows) => {
+      drafts = rows.map((pick) => ({
+        pick,
+        label: "/" + pick.name,
+        detail: commandDetail(pick),
+        icon: "chat",
+      }));
+      reload();
+    },
+    () => {},
+  );
 }
 function attachmentChoices(trigger) {
   const p = item();
@@ -8626,6 +8714,7 @@ async function act(key, value, size, trigger) {
         else if (starter.mode) mode = starter.mode;
         else if (mode === "review") mode = "prompt";
         prompt.value = starter.text;
+        picked = null;
         saveTabDrafts();
         sizePrompt();
         renderComposer(item());
@@ -8770,6 +8859,7 @@ async function act(key, value, size, trigger) {
       }
       mode = entry.purpose === "inspect" ? "inspect" : "prompt";
       prompt.value = entry.text;
+      picked = null;
       saveTabDrafts();
       clearSuggestions();
       sizePrompt();
@@ -8927,6 +9017,17 @@ async function act(key, value, size, trigger) {
     case "browse":
       await files();
       break;
+    case "evidence": {
+      // The reference is model text. Only the ordinary file request, with its
+      // own access and path checks, decides what it can open.
+      const place = evidencePlace(value);
+      if (!place || !worker(p) || !state.folder)
+        return toast("This file is unavailable.", true);
+      if (!activeReview) reviewFolder = state.folder;
+      files();
+      await filesView?.show(place.path, place.line);
+      break;
+    }
     case "review-project":
       if (
         selected !== id ||
@@ -10178,8 +10279,30 @@ function nearName(a, b) {
       a.slice(i + 2) === b.slice(i + 2))
   );
 }
-const sourceLabels = { project: "Project" };
+const sourceLabels = { project: "Project", builtin: "Built-in" };
 const sourceLabel = (source = "project") => sourceLabels[source] || source;
+const commandDetail = (c) =>
+  sourceLabel(c.source) + (c.description ? " · " + c.description : "");
+// A choice covers the draft only while its name still opens the text.
+const chosenCommand = (text = prompt.value) =>
+  picked && text.trim().split(/\s/, 1)[0] === picked.token
+    ? picked.command
+    : undefined;
+// Built-in workflows name a mode. They can narrow the draft, never widen it,
+// and a project command leaves the selected mode alone.
+function chooseCommand(pick, token) {
+  const builtin = pick.source === "builtin";
+  picked = pick.command
+    ? {
+        token,
+        command: pick.command,
+        inspect: builtin && pick.mode === "review",
+      }
+    : null;
+  if (!builtin) return;
+  if (pick.mode === "review") mode = supportsReview() ? "review" : "inspect";
+  else if (pick.mode === "inspect" || mode === "review") mode = "inspect";
+}
 const knownCommands = ["plan", "inspect"];
 // A lone first path segment looks like a command. Never correct common roots.
 const pathRoots =
@@ -10210,11 +10333,13 @@ function selectSuggestion(index) {
   if (!pick) return;
   const file = pick.kind === "document" && documentFile(pick);
   if (file) checkAttachments([file]);
-  const inserted = (pick.kind === "template" ? "/" : "@") + pick.name + " ";
-  prompt.setRangeText(inserted, mentionStart, prompt.selectionStart, "end");
+  const token = (pick.kind === "template" ? "/" : "@") + pick.name;
+  prompt.setRangeText(token + " ", mentionStart, prompt.selectionStart, "end");
+  if (pick.kind === "template") chooseCommand(pick, token);
   saveTabDrafts();
   clearSuggestions();
   sizePrompt();
+  renderComposer(item());
   if (file) attach([file]);
   prompt.focus();
 }
@@ -10297,12 +10422,7 @@ prompt.addEventListener("input", () => {
                 '<div class="user">' +
                 ell(prefix + c.name) +
                 '<small class="ellipsis">' +
-                esc(
-                  c.kind === "document"
-                    ? c.description
-                    : sourceLabel(c.source) +
-                        (c.description ? " · " + c.description : ""),
-                ) +
+                esc(c.kind === "document" ? c.description : commandDetail(c)) +
                 "</small></div></button>",
             )
             .join("") +

@@ -8,12 +8,14 @@ package struct ConversationCopy: Codable, Equatable {
     package let audience: Audience
     package let planning: Bool
     package let hadAttachments: Bool?
+    package let chosen: ChosenCommand?
 
     package init?(_ draft: Draft) {
         guard !draft.text.isEmpty, draft.text.utf8.count <= 65536,
               !Self.containsCredential(draft.text) else { return nil }
         text = draft.text
         audience = draft.audience
+        chosen = draft.chosen
         hadAttachments = draft.needsAttachmentReview || !draft.attachments.isEmpty ? true : nil
         planning = draft.audience == .agent && (draft.plan != nil || draft.needsPlanReview)
     }

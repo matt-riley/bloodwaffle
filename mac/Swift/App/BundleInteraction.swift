@@ -857,6 +857,12 @@ private extension BundleInteraction {
         try await wait("Unwrapping must restore the original size.") {
             sourceSize("Swift") == original && sourceSize("Code") == other
         }
+        var opened: ReviewFinding.Evidence?
+        host(MarkdownText(source: "- **High** `Sources/Workspace/Navigation.swift:12` Loses the draft", evidence: { opened = $0 }), width: 420)
+        try await press("evidence")
+        try await wait("A review reference did not open its file and line.") {
+            opened == ReviewFinding.Evidence("Sources/Workspace/Navigation.swift:12")
+        }
     }
 
     func verifyWorkspacePanes() async throws {

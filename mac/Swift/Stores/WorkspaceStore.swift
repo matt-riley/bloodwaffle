@@ -315,6 +315,8 @@ package final class WorkspaceStore {
               copy.audience == .team || state.work else { return }
         var restored = Draft(state)
         restored.text = copy.text
+        // The server checks it again, so a stale choice fails instead of changing.
+        restored.chosen = copy.chosen
         restored.jevOptOut = true
         restored.audience = copy.audience
         // Never reconstruct a plan revision or grant approval on relaunch.

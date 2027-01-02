@@ -432,7 +432,8 @@ private struct EntryView: View {
                     .help(entry.date.formatted())
             }.accessibilityElement(children: .combine)
             if entry.kind == "assistant" {
-                MarkdownText(source: entry.text, streaming: entry.text.hasPrefix("[Interrupted response]"))
+                MarkdownText(source: entry.text, streaming: entry.text.hasPrefix("[Interrupted response]"),
+                             evidence: { place in Task { await store.openEvidence(place) } })
             } else {
                 Text(verbatim: entry.text).readingProse().textSelection(.enabled)
                     .lineLimit(folded ? 3 : nil)

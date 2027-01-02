@@ -119,9 +119,15 @@ for (const kind of KINDS)
       const ids = Object.fromEntries(
         [GOAL, CONSTRAINT, CORRECTION].map((x) => [x, eventOf(state, x)]),
       );
-      // The newest correction still fits as an ordinary message.
-      assert(messages(last).some((m) => m.text === CORRECTION));
-      assert(!note.includes(CORRECTION));
+      // The newest correction sits at the edge of this window. It stays an
+      // ordinary message, or leads the quotes once that message is dropped.
+      if (!messages(last).some((m) => m.text === CORRECTION))
+        assert(
+          note.startsWith(
+            `Historical correction, event ${ids[CORRECTION]}, person 1:\n> ${CORRECTION}`,
+            note.indexOf("\n") + 1,
+          ),
+        );
       assert(
         note.includes(
           `Historical constraint, event ${ids[CONSTRAINT]}, person 1:\n> ${CONSTRAINT}`,
@@ -392,6 +398,39 @@ test("reminders, team chat, attachments and expanded content never become instru
   assert.deepEqual(
     state.usage.recall.sources.map((s) => s.kind),
     ["task"],
+  );
+});
+
+test("a built-in workflow is quoted as the person typed it", async (t) => {
+  const { send, bury, seen, call, done } = await kitchen(t, {
+    respond: async ({ body }) => {
+      if (messages(body).at(-1).text !== "Wait here") return;
+      await call("steer", { id, text: "/test never mock the clock" });
+      return { text: "Waiting." };
+    },
+  });
+  const goal = "/debug the crash, but never rename exportWaffle()";
+  const { selected: id } = await send(2, goal);
+  await call("prompt", { id, text: "Wait here" });
+  await done(id);
+  assert(contents(seen[0]).includes("Built-in workflow: debug."));
+  assert(contents(seen.at(-1)).includes("Built-in workflow: test."));
+  const state = await bury(id, 5);
+  const note = brief(seen.at(-1));
+  for (const [name, text] of [
+    ["Task as first requested", goal],
+    ["Historical correction", "/test never mock the clock"],
+  ])
+    assert(
+      note.includes(
+        `${name}, event ${eventOf(state, text)}, person 1, added content not included:\n> ${text}`,
+      ),
+      note,
+    );
+  assert.doesNotMatch(note, /Built-in workflow|The person gave|Request from/);
+  assert.deepEqual(
+    state.usage.recall.sources.map((s) => s.kind),
+    ["correction", "task"],
   );
 });
 

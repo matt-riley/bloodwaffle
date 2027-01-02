@@ -243,4 +243,8 @@ export function workspaceSearch({
     }
   };
   update();
+  // Commands loaded after opening join the list while it is on screen.
+  return () => {
+    if (query.isConnected && query.value.trim().startsWith(">")) update();
+  };
 }

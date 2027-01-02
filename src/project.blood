@@ -11,6 +11,10 @@ struct Suggestion {
     version: str
     manual: bool = false
     source: str = "project"
+    // Composer mode for a built-in workflow. A project entry never sets one.
+    mode: str = ""
+    // Identity of this exact command, returned with a prompt that uses it.
+    command: str = ""
     // Set on the final entry when the scan stopped early, so more may exist.
     capped: bool = false
 }
@@ -270,24 +274,25 @@ fn fill_template(template: str, raw: str) -> str {
 // The task keeps the typed text and filled template without any skill body.
 struct Expansion { text: str, label: str = "", task: str = "" }
 
-fn expand_prompt(opts: Settings, dir: str, text: str, documents: Vec<str>) -> Expansion needs { Native, std.sys.Fs } {
+fn expand_prompt(opts: Settings, dir: str, text: str, documents: Vec<str>, command: Command) -> Expansion needs { Native, std.sys.Fs } {
     let out = Expansion { text: text.clone(), task: text.clone() }
+    let labels: Vec<str> = []
+    if command.builtin {
+        // Rank skills by the request, never by the shipped wording.
+        out.text = workflow_text(command, text)
+        out.label = "Expanded ${command.label}"
+    }
     if !opts.trusted || (!text.starts_with("/") && !text.starts_with("@")) { return out }
     let words = std.text.split_whitespace(text)
     if words.is_empty() { return out }
-    let entries = project_commands(opts, dir)
-    let labels: Vec<str> = []
-    for item in entries {
-        if item.kind == "template" && words[0] == "/${item.name}" {
-            let (_, body) = split_markdown(local_text(opts, dir, item.path))
-            // The file can vanish after discovery. Keep the typed text.
-            if body.trim().is_empty() { return out }
-            out.text = fill_template(body, text[words[0].len()..text.len()].trim())
+    if !command.identity.is_empty() {
+        if !command.builtin {
+            out.text = fill_template(command.body, text[command.typed.len()..].trim())
             out.task = "$text\n${out.text}"
-            labels.push(words[0].clone())
-            break
         }
+        labels.push(command.label.clone())
     }
+    let entries = project_commands(opts, dir)
     // Match the user's leading command only. Templates retain their explicit
     // @skill arguments, but can never invoke a manual skill on someone's behalf.
     let template = !labels.is_empty()
