@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.12](https://github.com/matt-riley/bloodwaffle/compare/v0.2.11...v0.2.12) (2027-01-02)
+
+
+### Bug Fixes
+
+* **agent:** keep check outcomes when long output is cut ([#212](https://github.com/matt-riley/bloodwaffle/issues/212)) ([#452](https://github.com/matt-riley/bloodwaffle/issues/452)) ([ce13c3f](https://github.com/matt-riley/bloodwaffle/commit/ce13c3fdd241fd9a1381a816fe72cd0e27087028))
+
 ## [0.2.11](https://github.com/matt-riley/bloodwaffle/compare/v0.2.10...v0.2.11) (2027-01-02)
 
 
