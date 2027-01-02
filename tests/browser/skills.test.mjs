@@ -188,7 +188,7 @@ test("stale suggestions clear on revoked trust, missing files and navigation wit
 
 test("Inspect offers suggestions, project files and diff references without leaving Inspect", async (t) => {
   const { input, page, folder, requests } = await projectPage(t, {
-    templates: ["review"],
+    templates: ["survey"],
     skills: ["check"],
   });
   await repository(folder);
@@ -205,10 +205,10 @@ test("Inspect offers suggestions, project files and diff references without leav
   await option.waitFor();
   await input.press("Enter");
   assert.equal(await input.inputValue(), "@check ");
-  await input.fill("/rev");
+  await input.fill("/sur");
   await option.waitFor();
   await input.press("Enter");
-  assert.equal(await input.inputValue(), "/review ");
+  assert.equal(await input.inputValue(), "/survey ");
   await btn(page, "Inspect").waitFor();
 
   await click(page, "Files");
