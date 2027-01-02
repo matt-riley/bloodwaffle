@@ -878,6 +878,12 @@ exit ${code}`,
   assert.equal(failed.kind, "tool-error");
   assert.equal(failed.text.length, 51200);
   assert.doesNotMatch(failed.text, /exited with code/);
+  // The recorded result stays on the server.
+  const record = (await stored({ dir }, id)).events.find(
+    (e) => e.id === failed.id,
+  );
+  assert.ok(record.outcome);
+  assert.ok(!failed.outcome);
   assert(
     brief(seen.at(-1)).includes(
       `Failed check, event ${failed.id}. Later work may have changed the result:\n> ${command}`,
