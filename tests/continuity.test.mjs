@@ -772,6 +772,11 @@ test("an unresolved check and an interrupted command stay visible after their ou
   await call("dialog", { id, name: asked.id, flag: false });
   await done(id);
   assert.match(contents(seen.at(-1)), /declined this tool call/);
+  const declined = (await stored({ dir }, id)).events.findLast(
+    (e) => e.name === "bash",
+  );
+  assert.match(declined.text, /declined this tool call/);
+  assert.equal(declined.outcome, "unknown");
   assert(brief(seen.at(-1)).includes("Failed check, event " + report.id));
 
   // The same command passing later resolves it.

@@ -276,6 +276,10 @@ fn check_fact(event: u64, command: str) -> Fact {
         text: command.clone(), command: command.clone() }
 }
 
+// A turn can continue into a new task, and its evidence and report still list
+// the earlier checks. Those say nothing about this task.
+fn before_task(p: Place, event: u64) -> bool { event != 0 && event < p.task.since }
+
 // Evidence from this turn comes first, then the task's records from newest
 // to oldest. The first definite outcome of a command settles it, so a failure
 // stays until that check passes. An edit or an unclear rerun settles nothing.
@@ -286,19 +290,19 @@ fn failed_checks(p: Place, gate: Verification) -> Vec<Fact> {
     let unclear: Vec<str> = []
     for entry in gate.edits {
         for check in entry.checks {
+            if before_task(p, check.event) { continue }
             if !check.failed {
                 if proves_no_test(check) { unclear.push(check.command.clone()) }
                 continue
             }
             if has_check(settled, check.command) { continue }
             settled.push(check.command.clone())
-            // The same turn can have continued into a new task.
-            if check.event != 0 && check.event < p.task.since { continue }
             out.push(check_fact(check.event, check.command))
         }
     }
     for entry in gate.edits {
         for check in entry.checks {
+            if before_task(p, check.event) { continue }
             if !has_check(settled, check.command) && !has_check(unclear, check.command) { settled.push(check.command.clone()) }
         }
     }
@@ -322,17 +326,17 @@ fn failed_checks(p: Place, gate: Verification) -> Vec<Fact> {
         let .Ok(summary) = try std.json.decode<VerificationSummary>(e.detail) else { continue }
         let uncertain: Vec<str> = []
         for check in summary.checks {
+            if before_task(p, check.event) { continue }
             if check.outcome != "failed" {
                 if check.outcome != "passed" { uncertain.push(check.command.clone()) }
                 continue
             }
             if has_check(settled, check.command) { continue }
             settled.push(check.command.clone())
-            // A turn that changed task still reports its earlier failures.
-            if check.event != 0 && check.event < p.task.since { continue }
             out.push(check_fact(e.id, check.command))
         }
         for check in summary.checks {
+            if before_task(p, check.event) { continue }
             if !has_check(settled, check.command) && !has_check(uncertain, check.command) { settled.push(check.command.clone()) }
         }
     }
