@@ -77,16 +77,44 @@ export function allowApiFailure(page, op, status) {
   };
   page.on(event, record);
 }
+// Between beforeunload and the new document, WebKit refuses every new request
+// and reports an access control error, even when the caller handles the
+// rejection. A background poll can start in that gap. Accept only this error,
+// for the page's own API, while a test reloads the page.
+const reloading = new WeakSet();
+function trackReload(page) {
+  const reload = page.reload.bind(page);
+  page.reload = async (options) => {
+    reloading.add(page);
+    try {
+      return await reload(options);
+    } finally {
+      reloading.delete(page);
+    }
+  };
+}
+const refusedByReload = (page, error) =>
+  browserName === "webkit" &&
+  reloading.has(page) &&
+  error.startsWith(
+    "Fetch API cannot load " +
+      new URL("/api", page.url()) +
+      " due to access control checks.",
+  );
 export async function newPage(t, options) {
   const open = contexts(t);
   const context = await (await getBrowser()).newContext(options);
   open.push(context);
   const errors = [],
     messages = [];
-  context.on("page", (page) => allowances.set(page, []));
+  context.on("page", (page) => {
+    allowances.set(page, []);
+    trackReload(page);
+  });
   context.on("weberror", (event) => {
     const error = event.error();
-    errors.push(error.stack || error.message);
+    const text = error.stack || error.message;
+    if (!refusedByReload(event.page(), text)) errors.push(text);
   });
   context.on("console", (message) => {
     if (["error", "warning"].includes(message.type())) messages.push(message);
