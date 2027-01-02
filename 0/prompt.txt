@@ -1,0 +1,51 @@
+Background (from the session that started this one):
+Bloodwaffle has a server written in Blood and a web client in `web/app.js`, with Playwright browser tests under `tests/browser`. The failure appeared on the merge of pull request #451, whose own checks had passed, so it looks like a timing flake and not a regression. Pull request #452 (branch `fix/212-check-outcome`) is open separately and touches only `src/*.blood` and `tests/continuity.test.mjs`; leave those files alone.
+
+Task:
+CI on `main` failed at commit `2b3d40b5` in "Test the web client in webkit (shard 1/2)". The only failing test was "a guest can tell the source of a role without seeing a hidden group" (`tests/browser/access.test.mjs:29`). Confirm the cause and fix it.
+
+The reported error was a WebKit page error, raised by the cleanup hook in `newPage` in `tests/browser/helpers.mjs` (about line 88): "Fetch API cannot load http://127.0.0.1:<port>/api due to access control checks", with the stack `poll` -> `refresh` -> `api` in `web/app.js`. The suspected cause, not yet reproduced, is that `peer.reload()` cancels a poll that is still in flight and WebKit reports the cancelled request as an error.
+
+Reproduce it first if you can, for example by delaying `/api` polls and reloading with `BW_BROWSER=webkit`. Build with `npm run build` after putting the directory of `mise which blood` on PATH. Keep the fix narrow: do not ignore every access-control error, because a real one must still fail the tests. If the app itself leaves an unhandled rejection, fix that in `web/app.js` instead. Done means the cause is confirmed or clearly stated as unconfirmed, the access test file passes repeatedly in WebKit and Chromium, `npm run format:check` passes, and a pull request to `main` is open.
+
+Shared notes folder for this group of sessions (outside the repo; read siblings' notes there, leave hand-over notes or large findings there instead of pasting them into messages): /Users/mattriley/Library/Application Support/Claude/side-session-notes/local_dc4fb1ef-43d0-4998-aeee-89ea212c41fd
+
+---
+
+<task-notification>
+<task-id>bc7fswvkg</task-id>
+<tool-use-id>toolu_017EmWMyGsUkLxCG9Rptwf1a</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-mattriley-Documents-projects-personal-bloodwaffle--claude-worktrees-elastic-euclid-e2253f/27aa010e-800c-4434-8570-fba80825cc69/tasks/bc7fswvkg.output</output-file>
+<status>completed</status>
+<summary>Background command "S=/private/tmp/claude-501/s/590246336012/scratchpad
+cat &gt; $S/repro3.mjs &lt;&lt;'E'
+// order of lifecycle events vs. failing fetch starts; slow = response delay for the document
+import http from "node:http";
+import { pathToFileURL } from "node:url";
+const pw = await import(pathToFileURL(process.argv[2])); const delay=+process.argv[3];
+const html=`&lt;!doctype html&gt;&lt;script&gt;
+let phase="live",n=0; const log=[];
+for(const e of ["beforeunload","pagehide","unload"])addEventListener(e,()=&gt;{p
+
+... [1362 characters truncated] ...
+
+playwright/index.mjs $d &gt; $S/r3-$d.txt 2&gt;&amp;1 &amp; done
+(gh run list --branch main --limit 15 --json databaseId,conclusion,headSha,name,url &gt; $S/runs.json) &amp; wait
+cat $S/r3-*.txt; cat $S/runs.json; sed -n 740,800p web/app.js; grep -n "pageshow\|pagehide\|document.hidden" web/*.js" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>bbp3ghfb7</task-id>
+<tool-use-id>toolu_01Djzz8RZz95NhAaJgqMR47n</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-mattriley-Documents-projects-personal-bloodwaffle--claude-worktrees-elastic-euclid-e2253f/27aa010e-800c-4434-8570-fba80825cc69/tasks/bbp3ghfb7.output</output-file>
+<status>completed</status>
+<summary>Background command "S=/private/tmp/claude-501/s/590246336012/scratchpad; date +%T; sysctl -n hw.ncpu
+for b in webkit chromium; do (for i in 1 2 3 4; do BW_BROWSER=$b node --test tests/browser/access.test.mjs &gt; $S/acc-$b-$i.txt 2&gt;&amp;1; done) &amp; done
+(BW_BROWSER=webkit node --test --test-concurrency=2 tests/browser/{reconnect,navigation,composer,attachments,approvals,skills,review,workflows,streaming}.test.mjs &gt; $S/others.txt 2&gt;&amp;1) &amp;
+npm run format:check &gt; $S/fmt.txt 2&gt;&amp;1 &amp;
+wait; date +%T
+for f in $S/acc-*.txt; do echo "$(basename $f) $(grep -E '^ℹ (pass|fail|duration_ms)' $f | tr '\n' ' ')"; done
+grep -E '^(✖|ℹ (pass|fail))|access control' $S/others.txt $S/acc-*.txt | grep -v "acc.*ℹ"; tail -2 $S/fmt.txt" completed (exit code 0)</summary>
+</task-notification>
