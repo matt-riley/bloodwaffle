@@ -23,10 +23,10 @@ private struct RequestScenario: Decodable {
         case "approve", "approve-plan":
             guard let approval else { throw ClientError.malformed }
             return try Command.approval(approval, event: subject)
-        case "abort", "dialog", "steer", "follow_up":
+        case "abort", "dialog", "steer", "follow_up", "revoke_repeat":
             guard let id else { throw ClientError.malformed }
             return try Command.turn(op, id: id, turn: turn, name: name, flag: flag, text: text, requestId: requestId,
-                                    purpose: purpose, command: command)
+                                    purpose: purpose, command: command, repeatCheck: kind == "repeat")
         default:
             return try Command(op: op, id: id, subject: subject, name: name, kind: kind, flag: flag, role: role)
                 .reviewedAccess(stamp)

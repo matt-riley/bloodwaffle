@@ -24,6 +24,10 @@ struct NativeIntegration {
         precondition(WorkspaceAPI(link: "http://127.0.0.1:8798/#owner=short") == nil)
         guard let link = readLine(), let api = WorkspaceAPI(link: link) else { exit(1) }
         try await api.signIn()
+        if scenario == "--repeat-checks", let project = readLine() {
+            try await verifyRepeatChecks(api: api, project: project)
+            return
+        }
         if scenario == "--jev", let project = readLine(), let batch = readLine() {
             try await verifyJev(api: api, project: project, batch: batch)
             return
@@ -385,6 +389,14 @@ struct NativeIntegration {
         try await store.configure(Command(op: "models"))
         var defaults = try await api.settings(for: space)
         precondition(!defaults.trusted && !defaults.folder.isEmpty)
+        var draft = defaults
+        draft.trusted = true
+        precondition(!draft.canOfferRepeatApproval(saved: defaults))
+        let trusted = draft
+        precondition(draft.canOfferRepeatApproval(saved: trusted))
+        draft.folder += "/other"
+        precondition(!draft.canOfferRepeatApproval(saved: trusted))
+        precondition(!defaults.canOfferRepeatApproval(saved: trusted))
         defaults.model = "localtest/alternate"
         defaults.thinking = "medium"
         defaults.instructions = "Native settings integration"

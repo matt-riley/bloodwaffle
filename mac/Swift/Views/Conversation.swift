@@ -323,6 +323,7 @@ struct Conversation: View {
                     readingControls(proxy)
                 }
             }
+            RepeatChecks(store: store, state: state)
             if let decision = state.pendingDecision {
                 ApprovalPrompt(store: store, state: state).id(decision.id)
             } else if let request = state.pendingRequest {
@@ -462,7 +463,8 @@ private struct EntryView: View {
                 }
             }
             if (entry.isPrompt || entry.kind == "jev") && !entry.detail.isEmpty {
-                Text(entry.detail).font(textSize.metadata).foregroundStyle(Reading.secondary)
+                Text(verbatim: (entry.kind == "jev" ? "Advisory · " : "") + entry.detail)
+                    .font(textSize.metadata).foregroundStyle(Reading.secondary)
             }
         }
         .contextMenu {

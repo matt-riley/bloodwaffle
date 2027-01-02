@@ -41,6 +41,14 @@ struct Composer: View {
         }
         VStack(alignment: .leading, spacing: 12) {
             PlanControls(store: store, state: state)
+            if state.canReview, let access = state.jev, draft.audience == .agent, plan == nil, !place.running,
+               draft.attachments.isEmpty, !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/"),
+               let categories = access.categories, !categories.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Automatic Jev · " + access.labels(categories))
+                    Toggle("Skip automatic Jev for this turn", isOn: binding(\.jevOptOut))
+                }.font(.callout).disabled(store.busy || store.retryingSend)
+            }
             if place.kind == "session", state.jev?.direct == true, draft.audience == .agent, plan == nil {
                 AskJev(store: store, session: place.id).id(place.id).disabled(place.running)
             }

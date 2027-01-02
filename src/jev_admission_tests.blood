@@ -1,0 +1,46 @@
+namespace bloodwaffle
+
+test "Jev enforces one direct batch, distinct specialist reviews and four automatic slots within six" {
+    let run = JevRun {}
+    assert jev_slot(run, "automatic", "", 0) != ""
+    assert jev_slot(run, "direct", "", 0) == ""
+    run.sent = true
+    assert jev_slot(run, "direct", "", 1) != ""
+    for category in ["skills", "failure", "claims", "context"] {
+        assert jev_slot(run, category, "", 1 + run.automatic.len()) == ""
+        run.automatic.push(category.clone())
+        assert jev_slot(run, category, "", 1 + run.automatic.len()) != ""
+    }
+    assert jev_slot(run, "specialist", "", 5) != ""
+    assert jev_slot(run, "specialist", "first", 5) == ""
+    run.specialists.push("first")
+    assert jev_slot(run, "specialist", "first", 5) != ""
+    assert jev_slot(run, "specialist", "second", 6) != ""
+    run.elapsed = 5000
+    run.automatic.clear()
+    assert jev_slot(run, "skills", "", 0) != ""
+}
+
+test "Jev fixed categories build only the allowed fields and reject secrets locally" {
+    let items: Vec<JevCandidate> = [JevCandidate { id:"x", description:"Tree search" }, JevCandidate { id:"y", description:"Test changes" }]
+    let skills = jev_category(.Skills(items.clone()), "Find a symbol", "stub-only")?
+    assert skills.body.contains("Find a symbol") && skills.body.contains("Tree search")
+    let failure = jev_category(.Failure("test", "nonzero", "same", "Mismatch"), "Never sent", "stub-only")?
+    assert failure.body.contains("Mismatch") && !failure.body.contains("Never sent")
+    let claims = jev_category(.Claims("Tests pass", "unchecked"), "Never sent", "stub-only")?
+    assert claims.count == 3 && !claims.body.contains("Never sent")
+    assert jev_category(.Context(items.clone()), "Find a symbol", "stub-only")?.count == 2
+    items[0].description = "private/.env"
+    assert (try jev_category(.Skills(items.clone()), "Find a symbol", "stub-only")).is_err()
+    items[0].description = "Bearer stub-only"
+    assert (try jev_category(.Skills(items.clone()), "Find a symbol", "stub-only")).is_err()
+}
+
+test "Jev migration preserves only the permissions the owner already granted" {
+    let old = std.json.decode<JevPolicy>(r#"{"direct":true,"disabled":false}"#)?
+    assert old.direct && !old.specialist && old.categories.is_empty()
+    let action = std.json.decode<Action>(r#"{"op":"prompt","id":2,"text":"task","jevClient":true}"#)?
+    assert action.jevStamp.is_empty()
+    let bare = std.json.decode<Place>(r#"{"id":2,"parent":1,"kind":"project","name":"Root"}"#)?
+    assert !bare.jev.direct && !bare.jev.specialist && bare.jev.categories.is_empty()
+}

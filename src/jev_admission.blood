@@ -1,0 +1,206 @@
+namespace bloodwaffle
+
+const JEV_MAX_ATTEMPTS: u64 = 6
+// After the model request offering the tool, allow one judgement and one
+// primary continuation. Admission still checks the live budgets at use.
+const JEV_DIRECT_RESERVE: u64 = 2
+const JEV_TASK_BYTES: u64 = 1024
+const JEV_FAILURE_BYTES: u64 = 2000
+const JEV_CLAIM_BYTES: u64 = 2048
+const JEV_MIN_CANDIDATES: u64 = 2
+const JEV_MAX_SKILLS: u64 = 30
+const JEV_MAX_OBSERVATIONS: u64 = 8
+
+@derive(std.Json)
+struct JevCategory { key: str, title: str, disclosure: str }
+
+// Both clients show the same contract that admission enforces. Presence in
+// the catalogue describes a category but does not enable its consumer.
+fn jev_catalog() -> Vec<JevCategory> {
+    [
+        JevCategory { key:"skills", title:"Skill ranking",
+            disclosure:"When matching skills, send up to $JEV_TASK_BYTES bytes of your task and $JEV_MIN_CANDIDATES–$JEV_MAX_SKILLS skill names and descriptions. Ask which fits best." },
+        JevCategory { key:"failure", title:"Failure triage",
+            disclosure:"After a failed local check, send its family, exit category, revision status and up to $JEV_FAILURE_BYTES bytes of diagnostic text. Ask for the likely cause." },
+        JevCategory { key:"claims", title:"Completion claims",
+            disclosure:"When checking a completion claim, send up to $JEV_CLAIM_BYTES bytes of the passage and its evidence status. Ask about a pass, a verification gap and remote success." },
+        JevCategory { key:"context", title:"Context ranking",
+            disclosure:"When selecting context, send up to $JEV_TASK_BYTES bytes of your task and $JEV_MIN_CANDIDATES–$JEV_MAX_OBSERVATIONS observation IDs and descriptions. Ask which observations are relevant." }
+    ]
+}
+
+fn can_offer_jev(job: Job) -> bool {
+    !job.jev.sent && job.jevAttempts < JEV_MAX_ATTEMPTS &&
+        job.round + job.jevAttempts + JEV_DIRECT_RESERVE < job.limits.requests
+}
+
+fn jev_automatic(purpose: str) -> bool {
+    purpose == "skills" || purpose == "failure" || purpose == "claims" || purpose == "context"
+}
+
+fn jev_slot(run: JevRun, purpose: str, action: str, attempts: u64) -> str {
+    if attempts >= JEV_MAX_ATTEMPTS { return "$JEV_MAX_ATTEMPTS Jev attempts already reserved." }
+    if run.event != 0 { return "Jev is busy." }
+    if purpose == "direct" {
+        return if run.sent { "Direct batch already used." } else { "" }
+    }
+    if purpose == "specialist" {
+        return if action.is_empty() || run.specialists.contains(action) { "A fresh specialist action is required." } else { "" }
+    }
+    if !jev_automatic(purpose) { return "Unknown purpose." }
+    if run.elapsed >= 5000 { return "Automatic wait limit reached." }
+    if run.automatic.len() >= 4 || run.automatic.contains(purpose) { return "Category already attempted." }
+    ""
+}
+
+// Only server code can construct these. There is deliberately no deserializer,
+// generic state argument, caller-provided instruction or purpose override.
+struct JevCandidate { id: str, description: str }
+
+enum JevInput {
+    Skills(Vec<JevCandidate>)
+    Failure(str, str, str, str)
+    Claims(str, str)
+    Context(Vec<JevCandidate>)
+}
+
+priv fn jev_kind(input: JevInput) -> str {
+    match input {
+        .Skills(_) => "skills"
+        .Failure(_, _, _, _) => "failure"
+        .Claims(_, _) => "claims"
+        .Context(_) => "context"
+    }
+}
+
+priv fn jev_candidates(items: Vec<JevCandidate>, task: str, skills: bool) -> str fails { Problem } {
+    let bad = invalid("Unusable ranking candidates.")
+    let maximum = if skills { JEV_MAX_SKILLS } else { JEV_MAX_OBSERVATIONS }
+    if task.trim().is_empty() || task.len() > JEV_TASK_BYTES || items.len() < JEV_MIN_CANDIDATES || items.len() > maximum { fail bad }
+    let entries: Vec<str> = []
+    let questions: Vec<str> = []
+    for item in items {
+        if !portable_id(item.id) || item.id == "none" || item.description.trim().is_empty() || item.description.len() > 256 ||
+            item.description.contains("/") || item.description.contains("\\") { fail bad }
+        entries.push("${q(item.id)}:${q(item.description)}")
+        questions.push("${q(item.id)}:{\"type\":\"noul\",\"instructions\":\"Is observation ${item.id} relevant to this task?\"}")
+    }
+    if skills {
+        entries.push("\"none\":\"No suitable skill\"")
+        return "{\"state\":{\"task\":${q(task)}},\"questions\":{\"rank\":{\"type\":\"choice\",\"instructions\":\"Which skill best fits this task?\",\"criteria\":{${std.text.join(entries, ",")}}}}}"
+    }
+    "{\"state\":{\"task\":${q(task)},\"observations\":{${std.text.join(entries, ",")}}},\"questions\":{${std.text.join(questions, ",")}}}"
+}
+
+priv fn jev_category(input: JevInput, task: str, key: str) -> JevBatch fails { Problem } {
+    let bad = invalid("Unsupported category input.")
+    let families: Vec<str> = ["test", "build", "lint", "check"]
+    let exits: Vec<str> = ["nonzero", "failed"]
+    let revisions: Vec<str> = ["same", "changed"]
+    let states: Vec<str> = ["unchecked", "failed", "local", "partial"]
+    let raw = match input {
+        .Skills(items) => jev_candidates(items, task, true)?
+        .Context(items) => jev_candidates(items, task, false)?
+        .Failure(family, exit, revision, excerpt) => {
+            if !families.contains(family) || !exits.contains(exit) ||
+                !revisions.contains(revision) || excerpt.trim().is_empty() || excerpt.len() > JEV_FAILURE_BYTES ||
+                excerpt.contains("/") || excerpt.contains("\\") { fail bad }
+            let state = "{\"family\":${q(family)},\"exit\":${q(exit)},\"revision\":${q(revision)},\"excerpt\":${q(excerpt)}}"
+            let questions = r#"{"cause":{"type":"choice","instructions":"Which cause best explains this failure?","criteria":{"code":"Code defect","environment":"Host environment","invocation":"Invocation error","permission":"Permission denied","transient":"Transient failure","unknown":"Insufficient evidence"}}}"#
+            "{\"state\":$state,\"questions\":$questions}"
+        }
+        .Claims(passage, evidence) => {
+            if passage.trim().is_empty() || passage.len() > JEV_CLAIM_BYTES || !states.contains(evidence) { fail bad }
+            let questions = r#"{"pass":{"type":"noul","instructions":"Does the passage assert a pass?"},"gap":{"type":"noul","instructions":"Does it acknowledge a verification gap?"},"remote":{"type":"noul","instructions":"Does it assert remote success?"}}"#
+            "{\"state\":{\"passage\":${q(passage)},\"evidence\":${q(evidence)}},\"questions\":$questions}"
+        }
+    }
+    jev_batch(JEV_MODEL, raw, key)?
+}
+
+// Tie advice to the evidence available when it was requested. Do not retain
+// command output, source text, paths or classifier input in the receipt.
+fn jev_revision(job: Job) -> str needs { Native } {
+    let edits = diag_revision(job.gate)
+    fingerprint("v1:${job.turn}:${job.round}:${job.next}:$edits:${job.gate.lastRevision}:${job.gate.failures}")
+}
+
+priv fn jev_idle(job: Job) -> bool {
+    !job.ended && !job.stopping && job.error.is_empty() && job.connection == 0 &&
+        job.children.is_empty() && job.retryAt == 0 && job.scan == 0 && job.inspection == .Idle &&
+        job.jev.event == 0 && job.jev.batch.body.is_empty() && job.jev.answer.is_empty() &&
+        job.flow.dialogs.is_empty() && job.decision == 0 && job.next >= job.tools.len() &&
+        job.steer.is_empty() && job.follow.is_empty() && !job.jev.standalone && job.purpose == .Code
+}
+
+// The source of a task is the initiating human's own prompt, never expanded
+// instructions, attachments, a plan, a relayed request or conversation history.
+priv fn jev_task(p: Place, job: Job) -> str {
+    let at = job.jev.taskEvent
+    if at == 0 || at > p.events.len() { return "" }
+    let item = p.events[at-1]
+    if item.kind != "prompt" || item.author != job.who || !item.detail.is_empty() { return "" }
+    item.text.clone()
+}
+
+priv fn jev_skip(mut db: Site, i: u64, mut job: Job, now: u64, reason: str) {
+    let _ = append_event(mut db, i, "jev", job.who, "Ask Jev", "Not sent · $reason Local result unchanged.", now,
+        jev_detail(db, job), job.jev.purpose)
+    job.jev.purpose = "direct"
+    job.jev.source = ""
+    job.jev.action = ""
+    job.unsaved = true
+}
+
+// Called synchronously by an eligible server consumer under the job lock.
+// One offer per category also deduplicates replayed input and revision.
+priv fn offer_jev(mut db: Site, i: u64, mut job: Job, cfg: Config, epoch: u64, now: u64, input: JevInput) -> bool needs { Native } {
+    let purpose = jev_kind(input)
+    if !jev_idle(job) || !job.jev.categories.contains(purpose) || job.jev.offered.contains(purpose) { return false }
+    let task = jev_task(db.places[i], job)
+    if task.is_empty() { return false }
+    job.jev.offered.push(purpose.clone())
+    job.jev.purpose = purpose
+    job.jev.source = jev_revision(job)
+    let reason = jev_slot(job.jev, job.jev.purpose, "", job.jevAttempts)
+    if !reason.is_empty() || !jev_available(db, job, cfg, epoch, now) {
+        jev_skip(mut db, i, mut job, now, if reason.is_empty() { "Permission changed." } else { reason })
+        return false
+    }
+    match try jev_category(input, task, cfg.jevKey) {
+        .Ok(batch) => job.jev.batch = move batch
+        .Err(_) => {
+            jev_skip(mut db, i, mut job, now, "Input did not pass the local privacy or shape checks.")
+            return false
+        }
+    }
+    true
+}
+
+// A specialist starts from a person's explicit selection. Only a server
+// consumer can offer it, and every distinct action needs a fresh review.
+struct JevSelection { action: str, scope: str }
+
+fn jev_selection(selected: JevSelection) -> bool {
+    portable_id(selected.action) && (selected.scope == "plan" || selected.scope == "review")
+}
+
+priv fn offer_specialist(db: Site, mut job: Job, cfg: Config, epoch: u64, now: u64, selection: JevSelection, batch: str) -> bool needs { Native } {
+    if !jev_idle(job) || !job.jev.specialist || !jev_selection(selection) ||
+        !jev_slot(job.jev, "specialist", selection.action, job.jevAttempts).is_empty() { return false }
+    let .Ok(request) = try jev_batch(JEV_MODEL, batch, cfg.jevKey) else { return false }
+    let .Ok(i) = try locate(db, job.id) else { return false }
+    if !request_room(job, db.places[i].usage, request.body.len(), 65536, job.model.context, job.model.maxTokens, true).is_empty() {
+        return false
+    }
+    job.jev.purpose = "specialist"
+    if !jev_available(db, job, cfg, epoch, now) {
+        job.jev.purpose = "direct"
+        return false
+    }
+    job.jev.action = selection.action.clone()
+    job.jev.scope = selection.scope.clone()
+    job.jev.source = jev_revision(job)
+    jev_review(mut job, move request)
+    true
+}

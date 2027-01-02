@@ -149,6 +149,7 @@ package struct CheckRecipe: Codable, Equatable {
     package var directory: String
     package var prefix: String
     package var kind: String
+    package var repeatable: Bool?
 
     package init(command: String = "", directory: String = "", prefix: String = "", kind: String = "test") {
         self.command = command
@@ -203,8 +204,9 @@ package struct AgentSettings: Decodable, Equatable {
 
     package func defaultsCommand(for place: Place) -> Command {
         let project = place.kind == "project"
+        let trust = project && !folder.isEmpty && trusted
         return Command(op: "defaults", id: place.id, text: instructions, model: model, thinking: thinking,
-                       flag: project && !folder.isEmpty && trusted, folder: project ? folder : "")
+                       flag: trust, folder: project ? folder : "")
     }
 
     package func toolsCommand(for place: Place) -> Command {
@@ -215,6 +217,10 @@ package struct AgentSettings: Decodable, Equatable {
             policy.own = false
         }
         return Command(op: "coding", id: place.id, coding: policy)
+    }
+
+    package func canOfferRepeatApproval(saved: AgentSettings?) -> Bool {
+        trusted && !folder.isEmpty && saved?.trusted == true && saved?.folder == folder
     }
 
     package func checksCommand(for place: Place) -> Command {
@@ -330,7 +336,7 @@ package struct ModelUsage: Decodable {
             lines.append(UsageDetails(title: "Run", items: items))
         }
         if contextWindow > 0 { lines.append(latest.details("Last request", last: true, locale: locale)) }
-        if let jev, jev.requests > 0 { lines.append(jev.details("Jev", locale: locale)) }
+        if let jev, jev.requests > 0 { lines.append(jev.details("Jev · Advisory", locale: locale)) }
         if let turn, turn.requests > 0 { lines.append(turn.details("Turn", locale: locale)) }
         if let session, session.requests > 0 { lines.append(session.details("Session", locale: locale)) }
         guard contextWindow > 0 || estimatedInput > 0 else { return lines }

@@ -32,7 +32,9 @@ package struct Command: Encodable, Sendable {
     package var review: String?
     package var decisions: Bool?
     package var jev: JevPolicy?
-    package var jevClient: Bool?
+    package var jevClient, jevOptOut: Bool?
+    package var jevStamp: String?
+    package var repeatChecks: Bool?
     package var command: String?
 
     package static func encoder() -> JSONEncoder {

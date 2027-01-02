@@ -79,6 +79,7 @@ package struct Decision: Decodable, Identifiable, Equatable {
     package let id, title, reason, message, method: String
     package let options: [String]
     package let recipient: String?
+    package let repeatCheck: String?
 }
 
 package struct DocumentDraft: Identifiable, Equatable {
@@ -133,17 +134,40 @@ package struct PlanAction: Decodable, Equatable {
     package let id, subject, version: UInt64
 }
 
+package struct JevCategory: Decodable {
+    package let key, title, disclosure: String
+}
+
 package struct JevAccess: Decodable {
     package let project: UInt64
     package let configured, trusted, direct, directGrant, disabled: Bool
     package let model: String
+    package let stamp: String?
+    package let specialist, specialistGrant: Bool?
+    package let available, categories, grants: [String]?
+    package let catalog: [JevCategory]?
+
+    package func labels(_ keys: [String]) -> String {
+        keys.map { key in catalog?.first { $0.key == key }?.title ?? key }.joined(separator: ", ")
+    }
+
+    package func apply(to command: inout Command, optOut: Bool) {
+        if direct { command.jevClient = true }
+        guard let stamp, !stamp.isEmpty, specialist == true || categories?.isEmpty == false else { return }
+        command.jevClient = true
+        command.jevStamp = stamp
+        command.jevOptOut = optOut
+    }
 }
 
 package struct JevPolicy: Codable, Sendable {
-    package var direct, disabled: Bool
-    package init(direct: Bool, disabled: Bool) {
+    package var direct, disabled, specialist: Bool
+    package var categories: [String]
+    package init(direct: Bool, disabled: Bool, specialist: Bool = false, categories: [String] = []) {
         self.direct = direct
         self.disabled = disabled
+        self.specialist = specialist
+        self.categories = categories
     }
 }
 
@@ -164,8 +188,20 @@ package struct Snapshot: Decodable {
         package let waitingForModel: Bool?
         package let dialogs: [Decision]
         package let approvalMs: UInt64?
+        package struct RepeatGrant: Decodable {
+            package let id, preview, reviewer: String
+            package let remaining, expiresMs: UInt64
+            private let received = ContinuousClock.now
+            private enum CodingKeys: String, CodingKey { case id, preview, reviewer, remaining, expiresMs }
+
+            package var seconds: Int {
+                let left = Duration.milliseconds(expiresMs) - received.duration(to: .now)
+                return max(0, Int((left + .milliseconds(999)).components.seconds))
+            }
+        }
+        package let repeatGrant: RepeatGrant?
         private let received = ContinuousClock.now
-        private enum CodingKeys: String, CodingKey { case partial, tool, progress, advisory, turn, dialogs, approvalMs, model, purpose, waitingForModel }
+        private enum CodingKeys: String, CodingKey { case partial, tool, progress, advisory, turn, dialogs, approvalMs, model, purpose, waitingForModel, repeatGrant }
 
         package func waitLabel(seconds: Int) -> String? {
             guard seconds >= 3, turn?.isEmpty == false, dialogs.isEmpty, tool.isEmpty, partial.isEmpty, progress.isEmpty else { return nil }
@@ -244,6 +280,7 @@ package struct Snapshot: Decodable {
     package var supportsInspect: Bool { capabilities?.contains("inspect") == true }
     package var supportsReview: Bool { supportsInspect && capabilities?.contains("review-changes") == true }
     package var supportsDecisions: Bool { capabilities?.contains("decisions") == true }
+    package var supportsRepeatChecks: Bool { capabilities?.contains("repeatChecks") == true }
 
     // Merge only the projection held by this window. A full response replaces
     // the tree, including items removed by a grant or server change.
@@ -397,6 +434,7 @@ package enum Audience: String, Codable {
 package struct Draft: Equatable {
     package let id = UUID()
     package var attachments: [PromptAttachment] = []
+    package var jevOptOut = false
     package var attachmentTarget: AttachmentTarget?
     package var text = "" {
         didSet { if chosen?.covers(text) == false { chosen = nil } }

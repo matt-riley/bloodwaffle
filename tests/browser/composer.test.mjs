@@ -2,7 +2,6 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { readFile, mkdir, writeFile } from "node:fs/promises";
-import { execFileSync } from "node:child_process";
 import {
   agent,
   setup,
@@ -836,27 +835,23 @@ test("a changes review follows its mode, shows unavailable patches and falls bac
       };
     },
   });
-  await repository(folder);
+  const git = await repository(folder);
   await writeFile(join(folder, "picture.bin"), Buffer.from([1, 0, 2]));
   await writeFile(
     join(folder, "only.yml"),
     "password: synthetic-browser-value\n",
   );
-  execFileSync("git", ["add", "only.yml"], { cwd: folder });
-  execFileSync(
-    "git",
-    [
-      "-c",
-      "user.name=T",
-      "-c",
-      "user.email=t@example.org",
-      "commit",
-      "-qm",
-      "Base",
-      "--",
-      "only.yml",
-    ],
-    { cwd: folder },
+  git("add", "only.yml");
+  git(
+    "-c",
+    "user.name=T",
+    "-c",
+    "user.email=t@example.org",
+    "commit",
+    "-qm",
+    "Base",
+    "--",
+    "only.yml",
   );
   await writeFile(
     join(folder, "only.yml"),

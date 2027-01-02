@@ -586,6 +586,8 @@ test("a retried review keeps its activation and cannot be changed into another r
   const capable = {
     ...request,
     jevClient: true,
+    jevStamp: "reviewed-policy",
+    repeatChecks: true,
     requestId: "review-request-3",
   };
   const inspected = await fx.call("prompt", capable);
@@ -597,6 +599,9 @@ test("a retried review keeps its activation and cannot be changed into another r
   assert.equal((await fx.call("prompt", capable)).id, inspected.id);
   await fx.apiCall(fx.token, { ...capable, review: undefined }, 409);
   await fx.apiCall(fx.token, { ...capable, jevClient: false }, 409);
+  await fx.apiCall(fx.token, { ...capable, jevStamp: "different-policy" }, 409);
+  await fx.apiCall(fx.token, { ...capable, jevOptOut: true }, 409);
+  await fx.apiCall(fx.token, { ...capable, repeatChecks: false }, 409);
   assert.equal((await fx.call("prompt", request)).id, first.id);
   await fx.apiCall(fx.token, { ...request, review: undefined }, 409);
   await fx.apiCall(fx.token, { ...request, decisions: false }, 409);
@@ -718,12 +723,7 @@ test("a page is stale after HEAD, the file, the index or the output policy chang
 test("a nested project, private names and ignored paths expose nothing about the larger repository", async (t) => {
   const fx = await review(t);
   const top = join(fx.folder, "..");
-  const git = (...args) =>
-    execFileSync(
-      "git",
-      ["-c", "user.name=T", "-c", "user.email=t@example.org", ...args],
-      { cwd: top, encoding: "utf8" },
-    );
+  const git = (...args) => fx.git("-C", top, ...args);
   git("init", "--quiet", "--initial-branch=main");
   await writeFile(join(top, ".gitignore"), "data/\n.bash*\nproject/ignored/\n");
   await writeFile(join(top, "outsidefile.js"), "const outsidevalue = 1;\n");

@@ -19,4 +19,16 @@ const concurrency = resolveConcurrency();
 // Keep the serial entry point for local debugging and older release tags.
 describe("server integration", { concurrency }, async () => {
   await import("./server.test.mjs");
+  await import("./repeat-checks.test.mjs");
+  await import("./run-limits.test.mjs");
 });
+
+// Compile the two disposable loopback variants once on the Linux test runner.
+// Keep the builds outside the concurrent group so they cannot stall a model
+// stream or consume a live fixture's approval timeout.
+if (process.env.TARGET === "linux_amd64") {
+  describe("Jev loopback integration", { concurrency: 1 }, async () => {
+    await import("../scripts/assets.mjs");
+    await import("./ci-jev.mjs");
+  });
+}

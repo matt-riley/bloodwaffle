@@ -79,7 +79,11 @@ test("browser request contract matches shared fixtures and the live API", async 
         if (op === "prompt" || op === "plan") return promptRequest(op, body);
         if (op === "approve" || op === "approve-plan")
           return approvalRequest(body.approval, body.subject);
-        if (["abort", "dialog", "follow_up", "steer"].includes(op))
+        if (
+          ["abort", "dialog", "follow_up", "steer", "revoke_repeat"].includes(
+            op,
+          )
+        )
           return turnRequest(op, body);
         return accessRequest(op, body, stamp);
       } catch (error) {
@@ -6617,7 +6621,10 @@ test("project check mappings validate scopes and expose responsible effective li
   ];
   await call("checks", { id: 2, checks });
   let share = await call("share", { id: 2 });
-  assert.deepEqual(share.checks, checks);
+  assert.deepEqual(
+    share.checks,
+    checks.map((check) => ({ ...check, repeatable: false })),
+  );
   assert.equal(share.checksActive, true);
   assert.equal(share.checksError, "");
   assert.equal(share.effectiveChecks.length, 1);
@@ -10317,7 +10324,10 @@ test("empty test runs stay incomplete alongside passing tests, and named configs
     .slice(before)
     .filter((ms) => /Verification reminder/.test(ms.at(-1).content));
   assert.equal(reminders.length, 1);
-  assert.match(reminders[0].at(-1).content, /eslint -c \.eslintrc\.json \./);
+  assert.match(
+    reminders[0].at(-1).content,
+    /npx --no --offline eslint -c \.eslintrc\.json \./,
+  );
 
   // 3. Edited tsconfig.build.json is NOT credited for tsc --noEmit and suggests -p tsconfig.build.json
   before = requests.length;

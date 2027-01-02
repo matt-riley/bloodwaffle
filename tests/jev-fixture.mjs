@@ -1,16 +1,34 @@
 // Build a disposable test executable. The shipped adapter has no test mode,
 // credential fallback or destination override. Intercept only after the C
 // boundary has identified the fixed endpoint and checked the synthetic header.
+import { after } from "node:test";
 import { execFileSync } from "node:child_process";
 import { cp, mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-export async function jevFixture(t) {
+// A suite shares immutable test executables. Each test still gets its own
+// workspace, credential, port, model, server process and captured requests.
+const directories = [];
+const builds = new Map();
+after(async () => {
+  for (const dir of directories)
+    await rm(dir, { recursive: true, force: true });
+});
+
+export function jevFixture({ triggers = false } = {}) {
+  if (!builds.has(triggers)) builds.set(triggers, buildFixture(triggers));
+  return builds.get(triggers);
+}
+
+async function buildFixture(triggers) {
   const dir = await mkdtemp(join(tmpdir(), "bloodwaffle-jev-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  directories.push(dir);
   for (const path of ["package.blood", "package.lock", "src"])
     await cp(path, join(dir, path), { recursive: true });
+  if (triggers) {
+    await cp("tests/jev-triggers.blood", join(dir, "src/jev_consumers.blood"));
+  }
   const path = join(dir, "src/transport.c");
   const source = await readFile(path, "utf8");
   const marker = "    SET(URL, address);";
@@ -44,6 +62,7 @@ export async function jevFixture(t) {
   const executable = join(dir, "bloodwaffle");
   execFileSync("blood", ["build", "--offline", "-o", executable], {
     cwd: dir,
+    env: { ...process.env, BLOOD_JOBS: process.env.BLOOD_JOBS ?? "4" },
     stdio: "inherit",
   });
   return { executable, jevStub: true, web: resolve("web") };

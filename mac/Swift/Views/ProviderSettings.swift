@@ -37,7 +37,7 @@ struct ProviderList: View {
                 }
                 if let state = store.snapshot, let access = state.jev, access.project != 0,
                    state.current?.kind == "project" || state.current?.kind == "session" {
-                    JevSettings(store: store, state: state, access: access)
+                    JevSettings(store: store, state: state, access: access).id(access.stamp)
                 }
                 if let cards {
                     if !cards.isEmpty {

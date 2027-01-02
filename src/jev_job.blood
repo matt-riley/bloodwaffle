@@ -2,10 +2,26 @@ namespace bloodwaffle
 
 // Only live jobs own disclosure bytes or receipts. Restart reconstructs
 // attribution from the event, never an executable request.
+struct JevDisplay { event: u64, answer: str }
+
 struct JevRun {
+    display: Option<JevDisplay> = .None
+    categories: Vec<str> = []
+    specialist: bool = false
+    taskEvent: u64 = 0
+    purpose: str = "direct"
+    source: str = ""
+    action: str = ""
+    scope: str = ""
+    offered: Vec<str> = []
+    delivery: u64 = 0
+    automatic: Vec<str> = []
+    specialists: Vec<str> = []
+    elapsed: u64 = 0
     enabled: bool = false
     standalone: bool = false
     epoch: u64 = 0
+    version: u64 = 0
     batch: JevBatch = JevBatch {}
     sent: bool = false
     answer: str = ""
@@ -16,9 +32,11 @@ struct JevRun {
 }
 
 fn jev_review(mut job: Job, move batch: JevBatch) needs { Native } {
-    let audience = if job.jev.standalone { "Local result only. No coding model call." }
+    if job.jev.source.is_empty() { job.jev.source = jev_revision(job) }
+    let audience = if job.jev.purpose == "specialist" { "Specialist · selected ${job.jev.scope} · local result only." }
+        else if job.jev.standalone { "Local result only. No coding model call." }
         else { "The coding model will receive the advisory answers." }
-    let id = fingerprint("${job.turn}:${job.login}:${job.next}:$audience:${batch.body}")
+    let id = fingerprint("${job.turn}:${job.login}:${job.next}:${job.jev.source}:${job.jev.action}:$audience:${batch.body}")
     job.flow.tool = "typesafe_ask"
     job.flow.dialogs = [Dialog { id, method:"disclosure", title:"Send this batch to TypeSafe?",
         reason:"$JEV_URL · $JEV_MODEL · ${batch.count} question(s) · ${batch.body.len()} bytes · May incur charges. $audience",
@@ -27,16 +45,34 @@ fn jev_review(mut job: Job, move batch: JevBatch) needs { Native } {
     job.waitingSince = job.uptime
 }
 
-fn start_jev(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) needs { Native, std.sys.Fs } fails { Problem } {
+// The HTTP Ask Jev handler can only supply a direct action. An isolated
+// specialist snapshot must come from the server's selected-scope consumer.
+fn start_jev(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64, snapshot: Option<JevSelection> = .None) needs { Native, std.sys.Fs } fails { Problem } {
     require_storage(rt)?
     if !a.jevClient || a.purpose != "code" || !a.kind.is_empty() || !a.command.is_empty() || !a.files.is_empty() || !can_run(rt.db, who, a.id) ||
-        !has_login(rt.db, who, login, now) || !jev_access(rt.db, a.id, rt.cfg).direct { fail denied() }
+        !has_login(rt.db, who, login, now) || a.attachment != 0 { fail denied() }
+    let access = jev_access(rt.db, a.id, rt.cfg)
+    let run = JevRun { standalone:true, epoch:rt.scans.epoch, version:jev_version(rt.db, a.id) }
+    if snapshot is .Some(selected) {
+        if !access.specialist || !jev_selection(selected) { fail denied() }
+        run.specialist = true
+        run.action = selected.action.clone()
+        run.scope = selected.scope.clone()
+        run.purpose = "specialist"
+    } else {
+        if !access.direct { fail denied() }
+        run.enabled = true
+    }
     let i = locate(rt.db, a.id)?
     if rt.db.places[i].kind != "session" || rt.db.places[i].running || rt.jobs.len() >= 12 { fail conflict("Choose an idle coding session.") }
     let batch = jev_batch(JEV_MODEL, a.text, rt.cfg.jevKey)?
     let db = rt.db.clone()
     let turn = "${rt.instance}:jev:${mint(mut db)}"
     let opts = settings(db, a.id, rt.cfg.folder)
+    if opts.limits.tokens != 0 {
+        let reason = token_stop(Usage {}, opts.limits.tokens, batch.body.len(), 65536, 0, 0, false)
+        if !reason.is_empty() { fail conflict(reason) }
+    }
     db.places[i].running = true
     db.places[i].usage = Usage { session: db.places[i].usage.session.clone(), run: .Some(RunStatus { limits: opts.limits }) }
     let saved = checked_save(rt.cfg, now, who, db)?
@@ -44,7 +80,7 @@ fn start_jev(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) needs {
     rt.contentCache = ContentCache {}
     let model = Model { name:JEV_MODEL, id:JEV_MODEL, api:"systemone", url:JEV_URL }
     let job = Job { id:a.id, turn, who, login, model, limits:opts.limits, started:rt.uptime, uptime:rt.uptime,
-        jev:JevRun { enabled:true, standalone:true, epoch:rt.scans.epoch }, children:Vec.new_linear<std.sys.IoChild>() }
+        jev:run, children:Vec.new_linear<std.sys.IoChild>() }
     jev_review(mut job, move batch)
     if saved == .Pending { job.stopping = true }
     rt.jobs.push_linear(move job)
@@ -68,31 +104,96 @@ fn jev_decide(mut job: Job, a: Action, who: u64, login: u64, uptime: u64) fails 
 }
 
 fn jev_available(db: Site, job: Job, cfg: Config, epoch: u64, now: u64) -> bool needs { Native } {
-    job.jev.enabled && job.jev.epoch == epoch && job.purpose == .Code && job.steer.is_empty() &&
-        has_login(db, job.who, job.login, now) && can_run(db, job.who, job.id) && jev_access(db, job.id, cfg).direct
+    if !job.jev.enabled && !job.jev.specialist && job.jev.categories.is_empty() { return false }
+    if job.jev.epoch != epoch || job.jev.version != jev_version(db, job.id) || job.purpose != .Code || !job.steer.is_empty() ||
+        !has_login(db, job.who, job.login, now) || !can_run(db, job.who, job.id) ||
+        (!job.jev.source.is_empty() && job.jev.source != jev_revision(job)) { return false }
+    let access = jev_access(db, job.id, cfg)
+    let purpose = job.jev.purpose
+    if purpose == "direct" { return job.jev.enabled && access.direct }
+    if purpose == "specialist" { return job.jev.specialist && access.specialist }
+    jev_automatic(purpose) && !job.jev.standalone && job.follow.is_empty() &&
+        job.jev.categories.contains(purpose) && access.categories.contains(purpose)
+}
+
+fn jev_detail(db: Site, job: Job) -> str {
+    let actor = if (try person(db, job.who)) is .Ok(index) { clip(safe_result(db.people[index].name), 64) } else { "Participant" }
+    let purpose = job.jev.purpose
+    let basis = if jev_automatic(purpose) { "owner opt-in · v1" } else { "Send once" }
+    let audience = if purpose == "direct" && !job.jev.standalone { "coding model" }
+        else if purpose == "specialist" { "selected ${job.jev.scope}" } else { "local" }
+    let revision = if job.jev.source.is_empty() { "unavailable" } else { clip(job.jev.source, 16) }
+    "$JEV_MODEL · $purpose · $actor (#${job.who}) · $basis · ${job.jev.batch.count} question(s) · $audience · revision $revision"
+}
+
+fn jev_timed_out(job: Job) -> bool {
+    let elapsed = job.uptime - job.jev.began
+    elapsed >= 15000 || (jev_automatic(job.jev.purpose) && job.jev.elapsed + elapsed >= 5000)
+}
+
+fn jev_delivered(mut p: Place, mut job: Job, used: bool) {
+    if job.jev.delivery == 0 { return }
+    for e in mut p.events {
+        if e.id != job.jev.delivery { continue }
+        e.text.push(if used { " · sent to coding model" } else { " · withheld from coding model" })
+        p.eventVersion += 1
+        break
+    }
+    job.jev.delivery = 0
+}
+
+// The checkpoint already contains a conservative receipt. A controlled stop
+// can add timing and a reason, without appending a second attempt.
+fn jev_interrupt(mut p: Place, job: Job) {
+    if job.jev.event == 0 { return }
+    for e in mut p.events {
+        if e.id != job.jev.event { continue }
+        let reason = if job.stopping { "Stopped" } else { "Interrupted" }
+        e.text = "$reason · ${job.uptime - job.jev.began} ms · delivery uncertain · possible charge · usage unknown · no answer used"
+        p.eventVersion += 1
+        break
+    }
 }
 
 fn jev_done(mut db: Site, i: u64, mut job: Job, now: u64, text: str, failed: bool, usage: Usage = Usage {}) {
     let sent = job.jev.event != 0
     let input = if usage.inputKnown { "${usage.inputTokens}" } else { "unknown" }
     let output = if usage.outputKnown { "${usage.outputTokens}" } else { "unknown" }
-    let note = if sent { "Send once · ${job.uptime - job.jev.began} ms · input $input · output $output" } else { "Not sent" }
+    let elapsed = if sent { job.uptime - job.jev.began } else { 0u64 }
+    let automatic = jev_automatic(job.jev.purpose)
+    let direct = job.jev.purpose == "direct"
+    let note = if sent { "$elapsed ms · input $input · output $output" } else { "Not sent" }
+    let outcome = if failed || automatic { " · not used · local result unchanged" }
+        else if !direct || job.jev.standalone { " · local advice only" } else { "" }
+    if automatic { job.jev.elapsed += elapsed }
     if sent {
         record_jev_usage(mut db.places[i].usage, usage)
         for e in mut db.places[i].events {
             if e.id != job.jev.event { continue }
-            e.text = "$text\n$note"
+            // Keep the durable activity summary below 2 KiB. Large numeric
+            // distributions remain available in the live authorised view.
+            e.text = "$text\n$note$outcome"
+            if std.json.encode(e).len() > 1980 {
+                job.jev.display = .Some(JevDisplay { event:e.id, answer:text.clone() })
+                let short = clip(text, 1000)
+                e.text = "$short… (abbreviated distribution)\n$note$outcome"
+                if std.json.encode(e).len() > 1980 {
+                    e.text = "Advisory only · abbreviated distribution\n$note$outcome"
+                }
+            }
             break
         }
         db.places[i].eventVersion += 1
     } else {
-        let _ = append_event(mut db, i, "jev", job.who, "Ask Jev", "$text\n$note", now, JEV_MODEL)
+        let detail = jev_detail(db, job)
+        let _ = append_event(mut db, i, "jev", job.who, "Ask Jev", "$text\n$note$outcome", now, detail, job.jev.purpose)
     }
     if job.jev.standalone { job.ended = true }
-    else {
+    else if direct {
         let call = job.tools[job.next]
         if !failed {
             job.jev.answer = text.clone()
+            job.jev.delivery = job.jev.event
             job.jev.resultIndex = db.places[i].conversation.len()
         }
         let history = if failed { text.clone() } else { "Jev answer was not delivered." }
@@ -100,6 +201,10 @@ fn jev_done(mut db: Site, i: u64, mut job: Job, now: u64, text: str, failed: boo
         if sent { record_finish(mut db.places[i].journal, failed) }
         job.next += 1
     }
+    job.jev.source = ""
+    job.jev.scope = ""
+    job.jev.purpose = "direct"
+    job.jev.action = ""
     job.flow = Flow {}
     job.decision = 0
     job.jev.batch = JevBatch {}
@@ -111,7 +216,7 @@ fn jev_done(mut db: Site, i: u64, mut job: Job, now: u64, text: str, failed: boo
 fn jev_receive(mut db: Site, i: u64, mut job: Job, now: u64, allowed: bool) -> bool needs { HostControl } {
     let error = ""
     if !allowed { error = "Access changed. Answer discarded." }
-    else if job.uptime >= job.jev.began + 15000 { error = "TypeSafe timed out." }
+    else if jev_timed_out(job) { error = "TypeSafe timed out." }
     else {
         let chunk = Vec.filled(8192, 0u8)
         let n = HostControl.receive(job.connection, mut chunk)
@@ -127,36 +232,58 @@ fn jev_receive(mut db: Site, i: u64, mut job: Job, now: u64, allowed: bool) -> b
     }
     HostControl.disconnect(job.connection)
     job.connection = 0
+    let metered = Usage {}
     if error.is_empty() {
         let raw = std.text.from_utf8_slice(job.jev.bytes.view_of()) ?? ""
         if (try jev_result(job.jev.batch, raw)) is .Ok(result) {
             jev_done(mut db, i, mut job, now, result.text, false, result.usage)
             return true
         }
+        // An invalid answer cannot be used. Independently validated counters
+        // for the selected model still belong to this single attempt.
+        if (try std.json.Doc.parse(raw)) is .Ok(doc) {
+            let root = doc.root()
+            if field(root, "model") == JEV_MODEL && jev_safe(root) { read_usage(mut metered, "systemone", root) }
+        }
         error = "Invalid TypeSafe answer."
     }
-    jev_done(mut db, i, mut job, now, "$error Possible charge. No retry.", true)
+    jev_done(mut db, i, mut job, now, "$error Possible charge. No retry.", true, metered)
     true
 }
 
 fn jev_step(mut db: Site, i: u64, mut job: Job, cfg: Config, epoch: u64, now: u64) -> bool needs { Native, HostControl, std.sys.Clock, std.sys.Fs } {
     let allowed = jev_available(db, job, cfg, epoch, now)
     if job.connection != 0 { return jev_receive(mut db, i, mut job, now, allowed) }
-    if !allowed || job.jev.sent || job.decision < 0 {
-        let reason = if job.decision < 0 { "Disclosure cancelled." } else { "Direct Jev access unavailable for this turn." }
+    let purpose = job.jev.purpose
+    let automatic = jev_automatic(purpose)
+    let slot = jev_slot(job.jev, purpose, job.jev.action, job.jevAttempts)
+    if !allowed || !slot.is_empty() || job.decision < 0 {
+        let reason = if job.decision < 0 { "Disclosure cancelled." }
+            else if !slot.is_empty() { slot } else { "Jev access or revision changed for this turn." }
         jev_done(mut db, i, mut job, now, reason, true)
         return true
     }
     if !job.flow.dialogs.is_empty() { return false }
-    if job.decision == 0 {
+    if job.decision == 0 && !automatic {
+        if purpose != "direct" || job.jev.standalone {
+            jev_done(mut db, i, mut job, now, "Fresh disclosure required.", true)
+            return true
+        }
         match try jev_batch(JEV_MODEL, job.tools[job.next].args, cfg.jevKey) {
-            .Ok(batch) => jev_review(mut job, move batch)
+            .Ok(batch) => {
+                let usage = db.places[i].usage
+                let reason = request_room(job, usage, batch.body.len(), 65536, usage.estimatedInput + 65536, job.model.maxTokens, true)
+                if reason.is_empty() { jev_review(mut job, move batch) }
+                else { jev_done(mut db, i, mut job, now, reason, true) }
+            }
             .Err(e) => jev_done(mut db, i, mut job, now, e.error, true)
         }
         return true
     }
     let primary = !job.jev.standalone
-    let input = if primary { db.places[i].usage.estimatedInput + 65536 } else { 0u64 }
+    // Reserve room for a primary call even before its first fitted request.
+    let input = if !primary { 0u64 } else if purpose != "direct" { job.model.context }
+        else { db.places[i].usage.estimatedInput + 65536 }
     let output = if primary { job.model.maxTokens } else { 0u64 }
     let limits = job.limits
     let size = job.jev.batch.body.len()
@@ -165,19 +292,21 @@ fn jev_step(mut db: Site, i: u64, mut job: Job, cfg: Config, epoch: u64, now: u6
         jev_done(mut db, i, mut job, now, reason, true)
         return true
     }
-    job.jev.sent = true
+    if automatic { job.jev.automatic.push(purpose.clone()) }
+    else if purpose == "specialist" { job.jev.specialists.push(job.jev.action.clone()) }
+    else { job.jev.sent = true }
     job.jev.began = job.uptime
-    if primary {
+    if primary && purpose == "direct" {
         db.places[i].journal.pending.push(ToolMark { name:"typesafe_ask", id:job.tools[job.next].id.clone() })
     }
-    let audience = if primary { "coding model" } else { "local" }
-    job.jev.event = append_event(mut db, i, "jev", job.who, "Ask Jev", "Send once · delivery uncertain · possible charge · usage unknown", now,
-        "$JEV_MODEL · ${job.jev.batch.count} question(s) · $audience · ${job.turn}")
+    let detail = jev_detail(db, job)
+    job.jev.event = append_event(mut db, i, "jev", job.who, "Ask Jev",
+        "Delivery uncertain · possible charge · usage unknown · no answer used", now, detail, purpose)
     if !job_checkpoint(db, mut job, cfg, .Attempt, now) { return true }
     // Persistence can block. Recheck elapsed time, the login and the root
     // identity at the last boundary before releasing the reviewed bytes.
     job.uptime = monotonic_ms()
-    if active_ms(job) >= job.limits.minutes * 60000 || job.uptime >= job.jev.began + 15000 ||
+    if active_ms(job) >= job.limits.minutes * 60000 || jev_timed_out(job) ||
         !jev_available(db, job, cfg, epoch, timestamp()) {
         jev_done(mut db, i, mut job, now, "Access or time expired before transmission. No request sent.", true)
         return true

@@ -61,8 +61,10 @@ test("upgrade and recover a workspace created by a previous release", async (t) 
     grants: db.grants,
     plan: db.places.find((p) => p.id === planned.id).plan,
     text: db.places.find((p) => p.text === plan)?.text,
+    // Older releases stored no event origin. Only the unknown origin (0)
+    // preserves that history without attributing it to a newer request.
     conversation: session(db).conversation.map(
-      ({ readId, ...message }) => message,
+      ({ readId, origin = 0, ...message }) => ({ ...message, origin }),
     ),
   });
   assert.equal(content(before).text, plan);

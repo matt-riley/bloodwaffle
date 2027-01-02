@@ -317,6 +317,7 @@ package final class WorkspaceStore {
         restored.text = copy.text
         // The server checks it again, so a stale choice fails instead of changing.
         restored.chosen = copy.chosen
+        restored.jevOptOut = true
         restored.audience = copy.audience
         // Never reconstruct a plan revision or grant approval on relaunch.
         restored.needsPlanReview = copy.planning
@@ -1251,6 +1252,7 @@ package final class WorkspaceStore {
             }
             var command = try approval.command
             if source.supportsDecisions { command.decisions = true }
+            if source.supportsRepeatChecks { command.repeatChecks = true }
             let result = try await api.perform(command)
             guard review.scope == planScope else { return }
             if planPane != nil { closePlan() }
@@ -1329,6 +1331,7 @@ package final class WorkspaceStore {
             guard displayed.selected == item.id, displayed.who == state.who,
                   outgoing.audience == .team || (displayed.current?.running == item.running &&
                     displayed.live.turn == state.live.turn && displayed.modelCatalog == state.modelCatalog &&
+                    displayed.jev?.stamp == state.jev?.stamp &&
                     displayed.folder.utf8.elementsEqual(state.folder.utf8) &&
                     displayed.effectiveModel(outgoing.selectedModel ?? displayed.model) == state.effectiveModel(outgoing.model) &&
                     displayed.effectiveThinking(outgoing.selectedThinking ?? displayed.thinking) == state.effectiveThinking(outgoing.thinking)) else {
@@ -1378,6 +1381,7 @@ package final class WorkspaceStore {
                 drafts[item.id]?.attachments = []
                 drafts[item.id]?.attachmentTarget = nil
             }
+            if command.op == "prompt" { drafts[item.id]?.jevOptOut = false }
             drafts[item.id]?.text = ""
             drafts[item.id]?.plan = nil
             // Stay read-only until the person picks a mode that can edit.
@@ -1405,13 +1409,13 @@ package final class WorkspaceStore {
         }
     }
 
-    package func respond(in id: UInt64, to decision: Decision, allow: Bool, text: String = "", turn: String? = nil, custom: Bool = false) async {
+    package func respond(in id: UInt64, to decision: Decision, allow: Bool, text: String = "", turn: String? = nil, custom: Bool = false, repeatCheck: Bool = false) async {
         guard let detail, let review = ToolDecisionReview(detail), review.session == id, review.decision == decision,
               review.decision.message.utf8.elementsEqual(decision.message.utf8),
               turn == nil || turn == review.turn, !allow || review.canSubmit, canAnswer(review) else { return }
         await write {
             var command = try Command.turn("dialog", id: id, turn: review.turn,
-                                           name: decision.id, flag: allow, text: text)
+                                           name: decision.id, flag: allow, text: repeatCheck ? "" : text, repeatCheck: repeatCheck)
             if decision.method == "disclosure" {
                 command.kind = allow ? "send-once" : "cancel"
                 command.text = allow ? decision.message : ""
@@ -1437,6 +1441,7 @@ package final class WorkspaceStore {
         await write {
             var command = try review.command
             if detail?.supportsDecisions == true { command.decisions = true }
+            if detail?.supportsRepeatChecks == true { command.repeatChecks = true }
             let result = try await api.perform(command)
             if selection == original && result.id != selection { select(result.id) }
         }
@@ -1446,6 +1451,14 @@ package final class WorkspaceStore {
         guard selection == id, let state = detail, state.canReview,
               state.events.contains(where: { $0.id == event && $0.kind == "request" }) else { return }
         await control(Command(op: "dismiss", id: id, subject: event))
+    }
+
+    package func revokeRepeats(in id: UInt64, turn: String?, grant: String) async {
+        guard let state = detail, state.selected == id, state.canReview, state.live.turn == turn,
+              state.live.repeatGrant?.id == grant else { return }
+        await write {
+            _ = try await api.perform(Command.turn("revoke_repeat", id: id, turn: turn, name: grant))
+        }
     }
 
     package func control(_ request: Command) async {

@@ -82,6 +82,10 @@ fn send_digest_v3<F: std.Json>(a: Action, move files: Vec<F>) -> str needs { Nat
     "v3:$digest"
 }
 
+fn uses_request_controls(a: Action) -> bool {
+    a.repeatChecks || !a.review.is_empty() || a.jevClient || !a.jevStamp.is_empty() || a.jevOptOut
+}
+
 fn receipt_hash(a: Action) -> str needs { Native } {
     if !a.command.is_empty() {
         let plain = a.clone()
@@ -91,9 +95,14 @@ fn receipt_hash(a: Action) -> str needs { Native } {
     }
     // Keep the existing v4 receipts for review or decisions alone.
     // A request with both fields must replay with both fields.
-    if !a.review.is_empty() || a.jevClient {
+    if uses_request_controls(a) {
         let request = send_digest_v3(a, a.files.clone())
-        if a.jevClient { request = "jev1:${a.decisions}:$request" }
+        if a.repeatChecks {
+            let payload = "${a.decisions}:${a.jevClient}:${a.jevOptOut}:${fingerprint(a.jevStamp)}:$request"
+            request = "v5:${fingerprint(payload)}"
+        } else if !a.jevStamp.is_empty() || a.jevOptOut {
+            request = "jev2:${a.decisions}:${a.jevClient}:${a.jevOptOut}:${fingerprint(a.jevStamp)}:$request"
+        } else if a.jevClient { request = "jev1:${a.decisions}:$request" }
         if a.review.is_empty() { return request }
         let digest = fingerprint(std.json.encode(ReviewSend { request, review: a.review.clone() }))
         return if a.decisions { "v5:$digest" } else { "v4:$digest" }
@@ -113,8 +122,8 @@ fn preview_digest(a: Action) -> str needs { Native } {
 
 fn matches_receipt(hash: str, a: Action) -> bool needs { Native } {
     if !a.command.is_empty() || hash.starts_with("v6:") { return hash == receipt_hash(a) }
-    if a.jevClient || a.decisions || !a.review.is_empty() ||
-        hash.starts_with("jev1:") || hash.starts_with("v4:") || hash.starts_with("v5:") {
+    if a.decisions || uses_request_controls(a) ||
+        hash.starts_with("jev1:") || hash.starts_with("jev2:") || hash.starts_with("v4:") || hash.starts_with("v5:") {
         return hash == receipt_hash(a)
     }
     if hash.starts_with("v3:") {
