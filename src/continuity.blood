@@ -238,69 +238,95 @@ fn has_check(list: Vec<str>, command: str) -> bool {
 
 fn bash_event(e: Event) -> bool { e.name == "bash" && (e.kind == "tool" || e.kind == "tool-error") }
 
-// The newest recorded failure of this command, also before this task.
-fn failure_event(p: Place, command: str) -> Option<u64> {
-    let n = p.events.len()
-    let seen: u64 = 0
-    while n > 0 && seen < 400 {
-        n -= 1
-        seen += 1
-        let e = p.events[n]
-        if bash_event(e) && same_check(event_command(e), command) &&
-            check_outcome(command, e.text, e.kind == "tool-error") is .Failed { return .Some(e.id) }
-    }
-    .None
+fn outcome_name(outcome: CheckOutcome) -> str {
+    match outcome { .Passed => "passed", .Failed => "failed", .Unknown => "unknown" }
 }
 
-// Event zero means that no retained message records this run.
+// Older servers saved only the text, which can end before the outcome.
+fn run_passed(e: Event, command: str) -> bool {
+    if !e.outcome.is_empty() { return e.outcome == "passed" }
+    check_outcome(command, e.text, e.kind == "tool-error") is .Passed
+}
+
+fn proves_no_test(check: CheckResult) -> bool {
+    let kind = if check.kind.is_empty() { evidence_kind(check.command) } else { check.kind.clone() }
+    kind == "project tests" && !(check.activity is .Ran)
+}
+
+// Link new evidence to the run that produced it. Verification also knows the
+// project's own check commands, so its doubts replace an apparent pass.
+fn record_evidence(mut p: Place, mut gate: Verification, event: u64) {
+    let outcome = ""
+    for entry in mut gate.edits {
+        for check in mut entry.checks {
+            if check.event != 0 { continue }
+            check.event = event
+            if check.failed { outcome = "failed" }
+            else if outcome.is_empty() && proves_no_test(check) { outcome = "unknown" }
+        }
+    }
+    if outcome.is_empty() { return }
+    if event_index(p, event) is .Some(j) { p.events[j].outcome = outcome }
+}
+
+// Event zero means that no message records this run.
 fn check_fact(event: u64, command: str) -> Fact {
     let name = if event == 0 { "Failed check" } else { "Failed check, event $event" }
     Fact { event, kind: "check", label: "$name. Later work may have changed the result",
         text: command.clone(), command: command.clone() }
 }
 
+// A turn can continue into a new task, and its evidence and report still list
+// the earlier checks. Those say nothing about this task.
+fn before_task(p: Place, event: u64) -> bool { event != 0 && event < p.task.since }
+
 // Evidence from this turn comes first, then the task's records from newest
 // to oldest. The first definite outcome of a command settles it, so a failure
 // stays until that check passes. An edit or an unclear rerun settles nothing.
+// This runs for every request, so read runs only when a report has a failure.
 fn failed_checks(p: Place, gate: Verification) -> Vec<Fact> {
     let out: Vec<Fact> = []
     let settled: Vec<str> = []
     let unclear: Vec<str> = []
     for entry in gate.edits {
         for check in entry.checks {
+            if before_task(p, check.event) { continue }
             if !check.failed {
-                if evidence_kind(check.command) == "project tests" && !(check.activity is .Ran) { unclear.push(check.command.clone()) }
+                if proves_no_test(check) { unclear.push(check.command.clone()) }
                 continue
             }
             if has_check(settled, check.command) { continue }
             settled.push(check.command.clone())
-            let event = failure_event(p, check.command) ?? 0
-            // The same turn can have continued into a new task.
-            if event != 0 && event < p.task.since { continue }
-            out.push(check_fact(event, check.command))
+            out.push(check_fact(check.event, check.command))
         }
     }
     for entry in gate.edits {
         for check in entry.checks {
+            if before_task(p, check.event) { continue }
             if !has_check(settled, check.command) && !has_check(unclear, check.command) { settled.push(check.command.clone()) }
         }
     }
     let n = p.events.len()
-    while n > 0 && out.len() < 4 {
+    let oldest = n
+    for j in 0..n {
+        let e = p.events[n-1-j]
+        if e.id < p.task.since { break }
+        if e.kind == "verification" && e.detail.contains("\"outcome\":\"failed\"") { oldest = n-1-j }
+    }
+    while n > oldest && out.len() < 4 {
         n -= 1
         let e = p.events[n]
-        if e.id < p.task.since { break }
         if bash_event(e) {
+            if !e.outcome.is_empty() && e.outcome != "passed" { continue }
             let command = event_command(e)
-            if !has_check(settled, command) && check_outcome(command, e.text, e.kind == "tool-error") is .Passed {
-                settled.push(command)
-            }
+            if !has_check(settled, command) && run_passed(e, command) { settled.push(command) }
             continue
         }
         if e.kind != "verification" || e.detail.is_empty() { continue }
         let .Ok(summary) = try std.json.decode<VerificationSummary>(e.detail) else { continue }
         let uncertain: Vec<str> = []
         for check in summary.checks {
+            if before_task(p, check.event) { continue }
             if check.outcome != "failed" {
                 if check.outcome != "passed" { uncertain.push(check.command.clone()) }
                 continue
@@ -310,6 +336,7 @@ fn failed_checks(p: Place, gate: Verification) -> Vec<Fact> {
             out.push(check_fact(e.id, check.command))
         }
         for check in summary.checks {
+            if before_task(p, check.event) { continue }
             if !has_check(settled, check.command) && !has_check(uncertain, check.command) { settled.push(check.command.clone()) }
         }
     }
@@ -325,9 +352,12 @@ fn starts_task(p: Place, sending: Vec<QueuedInput>) -> bool {
 }
 
 fn confirm_task(mut p: Place, sending: Vec<QueuedInput>, folder: str, now: u64) {
+    // A command can finish after the message was queued. It still belongs to
+    // the previous task.
+    let since = if p.events.is_empty() { 0u64 } else { p.events[p.events.len()-1].id + 1 }
     for item in sending {
         let event = p.events[item.at].clone()
-        if new_task_command(event.text) { begin_task(mut p, event.id, event.id, folder, now, false) }
+        if new_task_command(event.text) { begin_task(mut p, event.id, since, folder, now, false) }
     }
 }
 

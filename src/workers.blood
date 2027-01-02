@@ -153,6 +153,7 @@ struct Job {
     inspectionId: u64 = 0
     inspected: Option<Inspection> = .None
     lastFailed: bool = false
+    lastEvent: u64 = 0
     lastTimedOut: bool = false
     diagnosis: Diagnosis = Diagnosis {}
     reminder: str = ""
@@ -743,6 +744,10 @@ fn record_tool(mut db: Site, i: u64, mut job: Job, output: str, failed: bool, no
         else if !job.humanInput.is_empty() { "A person declined this tool call." }
         else { clip(safe.text, EVENT_BYTES) }
     let id = append_event(mut db, i, kind, 0, call.name, summary, now, detail)
+    if call.name == "bash" {
+        let n = db.places[i].events.len()
+        db.places[i].events[n-1].outcome = outcome_name(check_outcome(bash_command(call), safe.text, failed))
+    }
     let readId: u64 = 0
     if !failed && call.name == "read" && !fullRead.is_empty() && safe.level == 0 {
         for obs in mut db.places[i].observed {
@@ -762,6 +767,7 @@ fn record_tool(mut db: Site, i: u64, mut job: Job, output: str, failed: bool, no
     db.places[i].conversation.push(Message { role: "tool", ref: call.id, text, error: failed, readId })
     record_finish(mut db.places[i].journal, failed)
     job.lastFailed = failed
+    job.lastEvent = id
     job.shellReady = false
     job.next += 1
     job.decision = 0
@@ -1766,6 +1772,10 @@ test "inspect rejects forged write, edit and bash calls before approval or launc
                 assert db.places[i].conversation.len() == 3
                 for msg in db.places[i].conversation {
                     assert msg.error && msg.text.contains("disabled")
+                }
+                // A refused command never ran, so it records no result.
+                for event in db.places[i].events {
+                    assert event.outcome == if event.name == "bash" { "unknown" } else { "" }
                 }
                 assert !(std.sys.Fs.exists("/work/bad.txt") ?? false)
                 assert !db.places[i].plan.active && db.places[i].plan.document == 0

@@ -121,7 +121,7 @@ priv fn check_report(id: u64, outcome: str) -> Event {
     Event { id, kind: "verification", author: 0, name: "", text: "", time: 1, detail: std.json.encode(summary) }
 }
 
-test "live failures name their run only when a retained message records it" {
+test "live failures name their run and stay out of a later task" {
     let p = Place { id: 3, parent: 2, name: "Checks", kind: "session" }
     p.task = Task { id: 1 }
     let gate = Verification { edits: [Modification { path: "a", original: "", current: "b", checks: [
@@ -134,15 +134,80 @@ test "live failures name their run only when a retained message records it" {
     let text = compose_brief(live, 300, mut recall)
     assert text.contains("\nFailed check. Later work may have changed the result:\n> npm test")
     assert !text.contains("event 0") && recall.sources[0].event == 0
-    p.events.push(bash_run(3, "1 failed\nCommand exited with code 1.", true))
-    // A declined rerun is not the run that failed.
-    p.events.push(bash_run(4, "A person declined this tool call. Do not retry it.", true))
-    p.events.push(check_report(5, "failed"))
+    // The saved text of a long run ends before its outcome.
+    p.events.push(Event { id: 3, kind: "tool-error", author: 0, name: "bash", text: "Long output", time: 1,
+        detail: "{\"command\":\"npm test\"}", outcome: "failed" })
+    record_evidence(mut p, mut gate, 3)
     let named = failed_checks(p, gate)
     assert named.len() == 1 && named[0].label.starts_with("Failed check, event 3. ")
-    // The same turn continued into a new task, which starts without it.
-    p.task = Task { id: 6, since: 6 }
-    assert failed_checks(p, gate).is_empty()
+    // The message was queued as event 2, before the command finished.
+    p.events = [Event { id: 2, kind: "steer", author: 1, name: "Owner", text: "New task. Draw.", time: 1 }, p.events[0].clone()]
+    confirm_task(mut p, [QueuedInput { at: 0, login: 1 }], "/p", 1)
+    assert p.task.id == 2 && failed_checks(p, gate).is_empty()
+    // The report at the end of the turn is newer, but not its failed run.
+    let report = check_report(5, "failed")
+    let summary = std.json.decode<VerificationSummary>(report.detail)?
+    summary.checks[0].event = 3
+    report.detail = std.json.encode(summary)
+    p.events.push(report)
+    assert failed_checks(p, Verification {}).is_empty()
+}
+
+test "checks from before the task never hide a failure in it" {
+    let p = Place { id: 3, parent: 2, name: "Checks", kind: "session" }
+    p.task = Task { id: 2, since: 5 }
+    for failed in [true, false] {
+        // A stale file keeps its old check while another file gets the new one.
+        let old = CheckResult { command: "npm test", failed, activity: if failed { .Failed } else { .Ran }, event: 3 }
+        let recent = CheckResult { command: "npm test", failed: true, activity: .Failed, event: 7 }
+        let stale = Modification { path: "a", original: "", current: "b", checks: [old] }
+        let live = failed_checks(p, Verification { edits: [stale.clone(), Modification { path: "c", original: "", current: "d", checks: [recent] }] })
+        assert live.len() == 1 && live[0].event == 7
+        // The new failure can also be known only from a saved report.
+        let saved = p.clone()
+        saved.events.push(check_report(8, "failed"))
+        let kept = failed_checks(saved, Verification { edits: [stale] })
+        assert kept.len() == 1 && kept[0].event == 8
+        // A later report can still list the old check.
+        let report = check_report(9, if failed { "failed" } else { "passed" })
+        let summary = std.json.decode<VerificationSummary>(report.detail)?
+        summary.checks[0].event = 3
+        report.detail = std.json.encode(summary)
+        saved.events.push(report)
+        let named = failed_checks(saved, Verification {})
+        assert named.len() == 1 && named[0].event == 8
+    }
+}
+
+test "a saved outcome decides before the text, and older runs still load" {
+    let p = Place { id: 3, parent: 2, name: "Checks", kind: "session" }
+    p.task = Task { id: 1 }
+    p.events.push(check_report(4, "failed"))
+    let run = bash_run(5, "Long output", false)
+    run.outcome = "passed"
+    p.events.push(run)
+    assert failed_checks(p, Verification {}).is_empty()
+    p.events[1].outcome = "unknown"
+    p.events[1].text = "# tests 1\n# pass 1"
+    assert failed_checks(p, Verification {}).len() == 1
+    let old = "{\"id\":5,\"kind\":\"tool\",\"author\":0,\"name\":\"bash\",\"text\":\"# tests 1\\n# pass 1\",\"time\":1,\"detail\":\"{\\\"command\\\":\\\"npm test\\\"}\"}"
+    p.events[1] = std.json.decode<Event>(old)?
+    assert p.events[1].outcome.is_empty() && failed_checks(p, Verification {}).is_empty()
+}
+
+test "verification of a project check corrects an apparent pass" {
+    let p = Place { id: 3, parent: 2, name: "Checks", kind: "session" }
+    let run = bash_run(5, "2 failed", false)
+    run.outcome = "passed"
+    p.events.push(run)
+    let gate = Verification { edits: [Modification { path: "a", original: "", current: "b", checks: [
+        CheckResult { command: "./verify", kind: "project tests", failed: false, activity: .Unknown },
+    ] }] }
+    record_evidence(mut p, mut gate, 5)
+    assert gate.edits[0].checks[0].event == 5 && p.events[0].outcome == "unknown"
+    gate.edits[0].checks[0] = CheckResult { command: "./verify", kind: "project tests", failed: true, activity: .Failed }
+    record_evidence(mut p, mut gate, 5)
+    assert p.events[0].outcome == "failed"
 }
 
 test "a reported failure stays until the check passes" {

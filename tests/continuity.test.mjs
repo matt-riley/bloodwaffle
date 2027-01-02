@@ -772,11 +772,158 @@ test("an unresolved check and an interrupted command stay visible after their ou
   await call("dialog", { id, name: asked.id, flag: false });
   await done(id);
   assert.match(contents(seen.at(-1)), /declined this tool call/);
+  const declined = (await stored({ dir }, id)).events.findLast(
+    (e) => e.name === "bash",
+  );
+  assert.match(declined.text, /declined this tool call/);
+  assert.equal(declined.outcome, "unknown");
   assert(brief(seen.at(-1)).includes("Failed check, event " + report.id));
 
   // The same command passing later resolves it.
   await script(0);
   await allow(id, "Run the tests again", idle);
+  await bury(id);
+  assert(!brief(seen.at(-1)).includes("Failed check"));
+});
+
+test("the outcome of a check counts when its output passes the saved event limit", async (t) => {
+  const command = "node --test";
+  const run = (id) => ({ calls: [{ id, name: "bash", args: { command } }] });
+  const reads = (id) => ({
+    calls: [1, 2].map((n) => ({
+      id: id + n,
+      name: "read",
+      args: { path: "part" + n + ".txt" },
+    })),
+  });
+  const held = [];
+  const { bury, seen, folder, dir, call } = await kitchen(t, {
+    toolPath: true,
+    respond: ({ body, res }) => {
+      const list = messages(body);
+      const last = list.at(-1);
+      const prompt = list.findLast(
+        (m) => m.role === "user" && !m.text.startsWith(HEADER),
+      ).text;
+      if (prompt === "Run the tests again" && last.role !== "tool")
+        return run("again");
+      if (prompt.startsWith("Change the count")) {
+        const made = list.flatMap((m) => m.calls ?? []).at(-1);
+        const step = (name) => name + prompt.length;
+        if (last.role !== "tool")
+          return {
+            calls: [
+              {
+                id: step("write"),
+                name: "write",
+                args: {
+                  path: step("new") + ".js",
+                  content: "export const n = 1;\n",
+                },
+              },
+            ],
+          };
+        if (made === step("write")) return run(step("failed"));
+        if (made === step("failed")) return reads(step("read"));
+        if (made === step("read") + "2") {
+          held.push(res);
+          return false;
+        }
+      }
+      if (prompt.startsWith("New task") && last.role !== "tool")
+        return reads("b");
+    },
+  });
+  for (const n of [1, 2])
+    await writeFile(join(folder, `part${n}.txt`), "payload ".repeat(400));
+  const tools = join(dir, "../tools");
+  await mkdir(tools);
+  // The status line and the test summary end far beyond 51,200 bytes.
+  const script = (code) =>
+    writeFile(
+      join(tools, "node"),
+      `#!/bin/sh
+i=0
+while [ $i -lt 700 ]; do echo "${"batter ".repeat(14)}"; i=$((i+1)); done
+echo 'ℹ tests 1'
+echo 'ℹ ${code ? "fail" : "pass"} 1'
+exit ${code}`,
+      { mode: 0o755 },
+    );
+  await call("coding", {
+    id: 2,
+    coding: {
+      own: true,
+      read: true,
+      write: true,
+      edit: true,
+      bash: true,
+      confirm: false,
+      maxBytes: 1048576,
+      maxLines: 2000,
+    },
+  });
+  const ask = async (id, text, finished) => {
+    const sent = await call("prompt", { id, text });
+    return until(async () => {
+      const state = await call("state", { id: sent.id });
+      const [dialog] = state.live.dialogs;
+      if (dialog)
+        await call("dialog", { id: sent.id, name: dialog.id, flag: true });
+      return finished(state, sent.id) && state;
+    });
+  };
+  const idle = (state, id) => !state.rows.find((r) => r.id === id).running;
+
+  // In the same turn, the quote names the message that recorded the run.
+  await script(1);
+  let state = await ask(2, "Change the count", () => held.length);
+  const id = state.selected;
+  const failed = state.events.find((e) => e.name === "bash");
+  assert.equal(failed.kind, "tool-error");
+  assert.equal(failed.text.length, 51200);
+  assert.doesNotMatch(failed.text, /exited with code/);
+  // The recorded result stays on the server.
+  const record = (await stored({ dir }, id)).events.find(
+    (e) => e.id === failed.id,
+  );
+  assert.ok(record.outcome);
+  assert.ok(!failed.outcome);
+  assert(
+    brief(seen.at(-1)).includes(
+      `Failed check, event ${failed.id}. Later work may have changed the result:\n> ${command}`,
+    ),
+    brief(seen.at(-1)),
+  );
+
+  // A new task in that turn starts without the old failure.
+  const text = "New task. Draw a menu.";
+  await call("steer", { id, text });
+  const first = seen.length;
+  answer(held[0], seen.at(-1), { text: "Waiting." });
+  await until(async () => idle(await call("state", { id }), id));
+  assert(seen.slice(first).some((b) => contents(b).includes(text)));
+  for (const body of seen.slice(first))
+    assert(!brief(body).includes("Failed check"), brief(body));
+  // The report saved after the new task began still covers the old run.
+  const { events } = await call("state", { id });
+  const change = events.find((e) => e.text === text).id;
+  assert(events.some((e) => e.kind === "verification" && e.id > change));
+  await bury(id);
+  assert(!brief(seen.at(-1)).includes("Failed check"));
+
+  // A later turn fails again, then a long passing rerun resolves it.
+  state = await ask(id, "Change the count once more", () => held.length > 1);
+  answer(held[1], seen.at(-1), { text: PAD });
+  await until(async () => idle(await call("state", { id }), id));
+  await bury(id);
+  assert(brief(seen.at(-1)).includes("Failed check, event "));
+  await script(0);
+  state = await ask(id, "Run the tests again", idle);
+  const passed = state.events.findLast((e) => e.name === "bash");
+  assert.equal(passed.kind, "tool");
+  assert.equal(passed.text.length, 51200);
+  assert.doesNotMatch(passed.text, /pass 1/);
   await bury(id);
   assert(!brief(seen.at(-1)).includes("Failed check"));
 });
