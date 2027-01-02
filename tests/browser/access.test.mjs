@@ -57,6 +57,18 @@ test("a guest can tell the source of a role without seeing a hidden group", asyn
   assert.doesNotMatch(await share.innerText(), /Internal team/);
 });
 
+test("a poll that starts while the page reloads is not a page error", async (t) => {
+  const { page } = await ownerPage(t);
+  // WebKit refuses a request made between beforeunload and the new document.
+  await page.evaluate(() =>
+    window.addEventListener("beforeunload", () =>
+      setTimeout(() => window.dispatchEvent(new Event("online"))),
+    ),
+  );
+  await page.reload();
+  await page.getByText("What shall we build?").waitFor();
+});
+
 test("copy is limited to issuance and expired invitations cannot be withdrawn", async (t) => {
   const { page, api } = await ownerPage(t);
   const owner = await browserToken(page);
