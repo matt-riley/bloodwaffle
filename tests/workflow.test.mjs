@@ -533,25 +533,31 @@ test("only the Mac job can write packages, and CI leaves release commits alone",
   assert(!jobAllows(ci.jobs.checks, push("chore(main): release 1.2.3 (#4)")));
 });
 
-test("a title edit neither reports checks nor cancels them; a new base runs", () => {
+test("every PR suite reports the gate, even a body edit after Release Please", () => {
   assert(ci.on.pull_request.types.includes("ready_for_review"));
   assert(ci.on.pull_request.types.includes("edited"));
   const edit = (action, changes) => {
     const context = pullRequest();
     context.github.event.action = action;
     context.github.event.changes = changes;
-    context.github.run_id = "99";
+    context.github.actor = "entire[bot]";
     return context;
   };
   const group = (context) => evaluate(ci.concurrency.group, context);
   const title = edit("edited", { title: { from: "a" } });
   const base = edit("edited", { base: { ref: { from: "griddle/1" } } });
   const commit = edit("synchronize");
-  assert(!jobAllows(ci.jobs.checks, title));
-  assert(jobAllows(ci.jobs.checks, base));
-  assert(jobAllows(ci.jobs.checks, commit));
-  assert.equal(group(title), "bloodwaffle-title-edit-99");
-  for (const context of [base, commit])
+  const body = edit("edited", { body: { from: "old notes" } });
+  const release = edit("synchronize");
+  release.github.actor = "github-actions[bot]";
+  assert.equal(
+    ci.jobs.checks.name + " / " + checks.jobs["ci-gate"].name,
+    "Checks / CI gate",
+  );
+  for (const context of [title, body, base, commit, release])
+    assert(jobAllows(ci.jobs.checks, context));
+  assert.equal(group(release), "bloodwaffle-bot-pr-42");
+  for (const context of [title, body, base, commit])
     assert.equal(group(context), "bloodwaffle-pr-42");
   assert.equal(group(push()), "bloodwaffle-pr-" + branch);
 });
@@ -1198,10 +1204,8 @@ test("classify the paginated PR files without giving the classifier the API toke
   assert.equal(files.env.GH_TOKEN, undefined);
   assert.equal(files.if, undefined);
   assert.deepEqual(Object.keys(files.env).sort(), [
-    "BASE_CHANGED",
     "CHANGED_FILES",
     "DRAFT",
-    "EVENT_ACTION",
     "EVENT_NAME",
     "HEAD_BRANCH",
   ]);
@@ -1209,7 +1213,6 @@ test("classify the paginated PR files without giving the classifier the API toke
   assert.equal(evaluate(list.env.PR, context), "42");
   assert.equal(evaluate(files.env.CHANGED_FILES, context), "37");
   assert.equal(evaluate(files.env.HEAD_BRANCH, context), "topic");
-  assert.equal(evaluate(files.env.BASE_CHANGED, context), "false");
   assert(evaluate(list.if, context) === "true");
   assert(evaluate(list.if, push()) === "false");
 });
