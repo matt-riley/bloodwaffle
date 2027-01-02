@@ -10,12 +10,12 @@ on:
     types: [opened, synchronize, reopened, ready_for_review, edited]
   merge_group:
 
-# A title or description edit runs nothing. It takes a group of its own so
-# that it can't cancel the checks that are running.
+# A Release Please run may start after a newer edit while it waits for
+# approval. Keep it from cancelling that edit's required gate.
 concurrency:
   group: >-
-    ${{ github.event.action == 'edited' && github.event.changes.base == null &&
-    format('bloodwaffle-title-edit-{0}', github.run_id) ||
+    ${{ github.event_name == 'pull_request' && github.actor == 'github-actions[bot]' &&
+    format('bloodwaffle-bot-pr-{0}', github.event.pull_request.number) ||
     format('bloodwaffle-pr-{0}', github.event.pull_request.number || github.ref) }}
   cancel-in-progress: true
 
@@ -26,12 +26,11 @@ jobs:
   checks:
     name: Checks
     # release.yml runs the same checks on the commit that Release Please tags.
-    # Skipping a title edit here also keeps its CI gate from reporting success
-    # over a failed or running one on the same commit.
+    # GitHub evaluates the newest suite for this workflow. Even a body edit
+    # must run the selector and report Checks / CI gate (see PR #449).
     if: >-
-      (github.event_name != 'push' ||
-      !startsWith(github.event.head_commit.message, 'chore(main): release ')) &&
-      (github.event.action != 'edited' || github.event.changes.base != null)
+      github.event_name != 'push' ||
+      !startsWith(github.event.head_commit.message, 'chore(main): release ')
     permissions:
       contents: read
       # A called workflow can't exceed this. Only its Mac job gets the write.

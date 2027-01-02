@@ -1,6 +1,6 @@
 // Choose the CI jobs a pull request needs, and check that they passed.
 //
-// Select: CHANGED_FILES, HEAD_BRANCH, EVENT_NAME, EVENT_ACTION, BASE_CHANGED and
+// Select: CHANGED_FILES, HEAD_BRANCH, EVENT_NAME and
 // DRAFT in the environment, paginated pull request files on stdin, and one
 // "job=true|false" line per job on stdout, then "packaging=true|false" for the
 // Mac job's release packaging steps.
@@ -141,18 +141,12 @@ export function select(pages, env) {
   let selected = jobs;
   let packaging = true;
   if (env.EVENT_NAME === "pull_request") {
-    // Editing a title or description changes nothing to test.
-    if (env.EVENT_ACTION === "edited" && env.BASE_CHANGED === "false") {
-      selected = [];
-      packaging = false;
-    } else {
-      const paths = changedPaths(pages, env.CHANGED_FILES);
-      selected = changedJobs(paths, env.HEAD_BRANCH);
-      packaging = paths?.some(({ path }) => packagingInputs.test(path)) ?? true;
-      // Drafts never take a Mac runner. ready_for_review selects again.
-      if (env.DRAFT === "true")
-        selected = selected.filter((job) => job !== "mac");
-    }
+    const paths = changedPaths(pages, env.CHANGED_FILES);
+    selected = changedJobs(paths, env.HEAD_BRANCH);
+    packaging = paths?.some(({ path }) => packagingInputs.test(path)) ?? true;
+    // Drafts never take a Mac runner. ready_for_review selects again.
+    if (env.DRAFT === "true")
+      selected = selected.filter((job) => job !== "mac");
   }
   return Object.fromEntries([
     ...jobs.map((job) => [job, selected.includes(job)]),

@@ -18,8 +18,6 @@ const renamed = (previous_filename, filename) => ({
 });
 const environment = (count, extra) => ({
   EVENT_NAME: "pull_request",
-  EVENT_ACTION: "synchronize",
-  BASE_CHANGED: "false",
   DRAFT: "false",
   CHANGED_FILES: String(count),
   HEAD_BRANCH: "fix/typing",
@@ -199,20 +197,17 @@ test("only pull requests are narrowed", () => {
     assert.deepEqual(route([change("README.md")], { EVENT_NAME }), jobs);
 });
 
-test("title edits skip everything but base changes do not", () => {
+test("metadata edits keep the selected checks, including every release job", () => {
   const files = [change("web/app.js")];
-  const edited = { EVENT_ACTION: "edited" };
-  assert.deepEqual(route(files, edited), []);
-  for (const BASE_CHANGED of ["true", "", undefined])
-    assert.deepEqual(route(files, { ...edited, BASE_CHANGED }), sorted(web));
-  // Release pull requests are no exception for a new base.
+  const edit = { EVENT_ACTION: "edited", BASE_CHANGED: "false" };
+  assert.deepEqual(route(files, edit), sorted(web));
   assert.deepEqual(
-    route(files, {
-      ...edited,
-      BASE_CHANGED: "true",
-      HEAD_BRANCH: "release-please--branches--main",
-    }),
+    route(files, { ...edit, HEAD_BRANCH: "release-please--branches--main" }),
     jobs,
+  );
+  assert.equal(
+    select([[change("LICENSE")]], environment(1, edit)).packaging,
+    true,
   );
 });
 
@@ -237,10 +232,6 @@ test("packaging inputs and unreadable lists select the packaging steps", () => {
   assert.equal(packaging([change("docs/a.md")], { CHANGED_FILES: "2" }), true);
   assert.equal(select(undefined, environment(1)).packaging, true);
   assert.equal(select(undefined, { EVENT_NAME: "push" }).packaging, true);
-  assert.equal(
-    packaging([change("LICENSE")], { EVENT_ACTION: "edited" }),
-    false,
-  );
 });
 
 test("drafts never select the Mac job", () => {
